@@ -19,7 +19,7 @@ reproducible evidence:
   consumer tests across Linux, macOS, and Windows without redundant bloat.
 - **Documentation:** accurate, concise `README.md`, `CONTRIBUTING.md`,
   `CHANGELOG.md`, dependency/compiler floors, and examples.
-- **Visual aids:** use Mermaid diagrams, SVGs, images, or terminal recordings
+- **Visual aids:** use images, videos, GIFs, SVGs, and Mermaid diagrams
   wherever they clarify architecture, request/rate-limit flows, or workflows as
   much as reasonably possible.
 - **Time/space complexity and performance:** measured bounded JSON parsing,
