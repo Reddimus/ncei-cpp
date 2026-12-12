@@ -22,3 +22,20 @@ to Result errors. Raw PDF/NetCDF download does not imply decoding support.
 
 See README for dependency/compiler floors. CI builds/tests Linux, macOS,
 and Windows. Merge passing PRs before signed version tags trigger releases.
+
+## Pre-release council
+
+Right before creating a new release (or when running the `council` skill),
+evaluate the frozen candidate against every applicable category in
+[RELEASING.md](RELEASING.md) (plus newly identified categories) and benchmark it
+against real-world peer weather/climate C++ SDKs using frozen, reproducible
+evidence.
+
+- **Panel and effort:** Use two independent read-only judges—the current model
+  and a model from another family (falling back to the same family one tier down
+  if unavailable). Run at `medium` effort until top 2 in every applicable
+  category is reached, then re-verify with both judges at `xhigh`.
+- **Attribution and privacy:** Keep council briefs, evidence bundles, and
+  verdicts private (outside Git). Do not add council score tables, model names,
+  or tool attribution to commit messages, pull requests, or repository files
+  (this overrides the `council` skill's default PR score table).
