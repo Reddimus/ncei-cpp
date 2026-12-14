@@ -110,11 +110,10 @@ parse_retry_after(const HttpResponse& response) noexcept;
 				std::max(*header_delay, std::chrono::seconds::zero());
 			const std::chrono::seconds max_sec =
 				std::chrono::duration_cast<std::chrono::seconds>(maximum);
-			if (clamped_sec >= max_sec) {
+			if (clamped_sec > max_sec) {
 				return maximum;
 			}
-			return std::min(std::chrono::duration_cast<std::chrono::milliseconds>(clamped_sec),
-							maximum);
+			return std::chrono::duration_cast<std::chrono::milliseconds>(clamped_sec);
 		}
 	}
 	return calculate_retry_delay(attempt, policy);

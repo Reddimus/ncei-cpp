@@ -99,7 +99,7 @@ namespace ncei::detail {
 		}
 	}
 	double value = 0.0;
-#if defined(_LIBCPP_VERSION) && _LIBCPP_VERSION < 190000
+#if defined(_LIBCPP_VERSION) && _LIBCPP_VERSION < 200000
 	if (!is_ascii_decimal_float(text)) {
 		return false;
 	}

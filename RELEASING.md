@@ -53,3 +53,6 @@ so blind spots do not accumulate across releases.
    macOS, and Windows.
 4. Push a signed `vX.Y.Z` tag and verify `.github/workflows/release.yml`
    publishes the GitHub Release cleanly.
+5. Compute the released source tarball `sha256` / `SHA512` and update
+   `Formula/ncei-cpp.rb`, `ports/ncei-cpp/portfile.cmake`, and
+   `versions/n-/ncei-cpp.json` (`git-tree`) in a follow-up PR.

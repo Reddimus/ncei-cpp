@@ -288,8 +288,8 @@ target_link_libraries(myapp PRIVATE ncei::ncei)
 
 ### vcpkg & Homebrew Scaffolding
 
-- **vcpkg:** Root [vcpkg.json](vcpkg.json) pins the manifest baseline; [ports/ncei-cpp/](ports/ncei-cpp/) and [versions/](versions/) provide custom-registry port scaffolding with offline `glaze v9.1.0` staging.
-- **Homebrew:** [Formula/ncei-cpp.rb](Formula/ncei-cpp.rb) provides formula scaffolding with offline `glaze v9.1.0` resource staging.
+- **vcpkg:** Root [vcpkg.json](vcpkg.json) pins the manifest baseline; [ports/ncei-cpp/](ports/ncei-cpp/) and [versions/](versions/) provide custom filesystem-registry scaffolding with offline `glaze v9.1.0` staging (`git-tree` entries are populated once the release tag is published).
+- **Homebrew:** [Formula/ncei-cpp.rb](Formula/ncei-cpp.rb) provides formula scaffolding with offline `glaze v9.1.0` resource staging (use `--HEAD` until tagged release checksums are populated).
 
 ## Examples
 

@@ -56,8 +56,6 @@ public:
 private:
 	struct Impl;
 	std::unique_ptr<Impl> impl_;
-
-	[[nodiscard]] Result<HttpResponse> fetch(const std::string& url);
 };
 
 } // namespace ncei

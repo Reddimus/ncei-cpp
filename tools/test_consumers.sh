@@ -15,8 +15,8 @@ for index, block in enumerate(Path(sys.argv[1]).read_text().split("```cpp\n")[1:
 PYCODE
 
 cmake -S "$source_dir" -B "$scratch_dir/sdk" -DCMAKE_BUILD_TYPE=Release \
-    -DNCEI_BUILD_TESTS=ON -DNCEI_BUILD_EXAMPLES=OFF -DNCEI_ENABLE_LTO=OFF \
-    -DCMAKE_INSTALL_PREFIX="$scratch_dir/prefix" "$@"
+    -DNCEI_BUILD_TESTS=ON -DNCEI_BUILD_EXAMPLES=OFF -DNCEI_BUILD_BENCHMARKS=ON \
+    -DNCEI_ENABLE_LTO=OFF -DCMAKE_INSTALL_PREFIX="$scratch_dir/prefix" "$@"
 cmake --build "$scratch_dir/sdk" --target ncei_cdo ncei_data --parallel 4
 cmake --install "$scratch_dir/sdk"
 for dependency in glaze gtest gmock benchmark; do

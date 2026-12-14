@@ -49,14 +49,26 @@ std::optional<unsigned> parse_http_month(std::string_view token) noexcept {
 	return std::nullopt;
 }
 
+bool is_http_weekday(std::string_view token) noexcept {
+	static constexpr std::array<std::string_view, 7> kDays = {
+		"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat",
+	};
+	for (std::string_view day : kDays) {
+		if (token == day) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /// Parse RFC 9110 IMF-fixdate: "Sun, 06 Nov 1994 08:49:37 GMT"
 std::optional<std::chrono::seconds> parse_imf_fixdate(std::string_view value) noexcept {
 	const auto slice = [value](std::size_t pos, std::size_t count) noexcept -> std::string_view {
 		return {value.data() + pos, count};
 	};
-	if (value.size() != 29 || value[3] != ',' || value[4] != ' ' || value[7] != ' ' ||
-		value[11] != ' ' || value[16] != ' ' || value[19] != ':' || value[22] != ':' ||
-		slice(25, 4) != " GMT") {
+	if (value.size() != 29 || !is_http_weekday(slice(0, 3)) || value[3] != ',' || value[4] != ' ' ||
+		value[7] != ' ' || value[11] != ' ' || value[16] != ' ' || value[19] != ':' ||
+		value[22] != ':' || slice(25, 4) != " GMT") {
 		return std::nullopt;
 	}
 	unsigned day = 0;

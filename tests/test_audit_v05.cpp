@@ -269,6 +269,7 @@ TEST(RetryAfterAuditTest, ParsesDeltaSecondsAndHttpDates) {
 	ASSERT_TRUE(future.has_value());
 	EXPECT_GT(future->count(), 0);
 	EXPECT_FALSE(parse_retry_after("Fri, 31 Feb 2099 00:00:00 GMT").has_value());
+	EXPECT_FALSE(parse_retry_after("???, 01 Jan 2099 00:00:00 GMT").has_value());
 }
 
 TEST(RetryAfterAuditTest, ResponseDelayHonorsHeaderCappedByMaxDelay) {
@@ -282,6 +283,22 @@ TEST(RetryAfterAuditTest, ResponseDelayHonorsHeaderCappedByMaxDelay) {
 
 	const HttpResponse with_huge{429, "rate limited", {{"Retry-After", "86400"}}};
 	EXPECT_EQ(calculate_retry_delay(1, policy, with_huge), 5000ms);
+
+	RetryPolicy subsec_zero;
+	subsec_zero.initial_delay = 250ms;
+	subsec_zero.max_delay = 500ms;
+	subsec_zero.jitter_factor = 0.0;
+	EXPECT_EQ(calculate_retry_delay(1, subsec_zero, HttpResponse{429, "", {{"Retry-After", "0"}}}),
+			  0ms);
+	EXPECT_EQ(calculate_retry_delay(
+				  1, subsec_zero,
+				  HttpResponse{429, "", {{"Retry-After", "Wed, 21 Oct 2015 07:28:00 GMT"}}}),
+			  0ms);
+
+	RetryPolicy subsec_one = subsec_zero;
+	subsec_one.max_delay = 1500ms;
+	EXPECT_EQ(calculate_retry_delay(1, subsec_one, HttpResponse{429, "", {{"Retry-After", "1"}}}),
+			  1000ms);
 
 	policy.respect_retry_after = false;
 	EXPECT_EQ(calculate_retry_delay(1, policy, with_small), 200ms);
@@ -383,6 +400,19 @@ TEST(CdoAuditTest, MultiPageGetDataAllAndNonProgressGuard) {
 	ASSERT_EQ(targets.size(), 2u);
 	EXPECT_NE(targets[0].find("offset=1"), std::string::npos);
 	EXPECT_NE(targets[1].find("offset=3"), std::string::npos);
+
+	const std::string stalled_page =
+		R"({"metadata":{"resultset":{"offset":1,"count":10,"limit":2}},)"
+		R"("results":[{"date":"2024-01-01","datatype":"TMAX","station":"S1","value":10}]})";
+	QueuedLoopbackServer stalled_server(
+		{make_http_reply(200, page1), make_http_reply(200, stalled_page)});
+	CDOClient::Config stalled_cfg;
+	stalled_cfg.token = "tok";
+	stalled_cfg.http.base_url = stalled_server.base_url();
+	CDOClient stalled_client(std::move(stalled_cfg));
+	const Result<std::vector<DataRecord>> stalled_res = stalled_client.get_data_all(params);
+	ASSERT_FALSE(stalled_res.has_value());
+	EXPECT_EQ(stalled_res.error().code, ErrorCode::ParseError);
 }
 
 // --- DataServiceClient & MonitoringClient loopback audit ---

@@ -52,10 +52,6 @@ const HttpClient& MonitoringClient::http_client() const {
 	return detail::require_http(impl_);
 }
 
-Result<HttpResponse> MonitoringClient::fetch(const std::string& url) {
-	return detail::check_http_ok(detail::get_with_retry(impl_, url));
-}
-
 Result<CagSeries> MonitoringClient::get_cag_global_annual(int start_year, int end_year) {
 	if (start_year < 1 || end_year > 9999 || start_year > end_year) {
 		return std::unexpected(Error::invalid_request("Invalid year range"));
