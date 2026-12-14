@@ -201,12 +201,13 @@ TEST(Regression, DailySeaIceFlagAndFailureOutputArePreserved) {
 
 namespace ncei {
 TEST(Regression, NumericTextRejectsMultipleSigns) {
-	for (const std::string& text : {"+-1.2", "++1.2", "+", "--1.2", "-+1.2"}) {
+	for (const char* text : {"+-1.2", "++1.2", "+", "--1.2", "-+1.2"}) {
 		DataPoint point;
 		point.attributes.emplace_back("TMAX", text);
 		EXPECT_FALSE(point.get_double("TMAX")) << text;
 		CagSeries series;
-		EXPECT_FALSE(deserialize_cag_series("{\"data\":{\"2024\":\"" + text + "\"}}", series))
+		EXPECT_FALSE(
+			deserialize_cag_series(std::string("{\"data\":{\"2024\":\"") + text + "\"}}", series))
 			<< text;
 	}
 	DataPoint point;

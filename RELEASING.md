@@ -25,7 +25,7 @@ reproducible evidence:
 - **Time/space complexity and performance:** measured bounded JSON parsing,
   caching, memory footprint, and request throughput/latency under realistic
   datasets.
-- **UI/UX, animations, and visual fidelity** *(where applicable to generated
+- **UI/UX, animations, and visual fidelity** *(where applicable to rendered
   docs or CLI/example output)*: clear hierarchy, scannable layout, and readable
   presentation.
 - **User and contributor friendliness:** clear onboarding for both

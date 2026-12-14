@@ -1,0 +1,474 @@
+#include "ncei/cdo_client.hpp"
+#include "ncei/csv_parser.hpp"
+#include "ncei/data_service_client.hpp"
+#include "ncei/error.hpp"
+#include "ncei/models/common.hpp"
+#include "ncei/models/data_service/data_point.hpp"
+#include "ncei/monitoring_client.hpp"
+#include "ncei/retry.hpp"
+
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <deque>
+#include <gtest/gtest.h>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+namespace ncei {
+namespace {
+
+using namespace std::chrono_literals;
+
+#ifdef _WIN32
+using AuditSocket = SOCKET;
+using AuditAddrLen = int;
+constexpr AuditSocket kInvalidAuditSocket = INVALID_SOCKET;
+constexpr int kAuditShutdown = SD_BOTH;
+void close_audit_socket(AuditSocket s) {
+	(void)::closesocket(s);
+}
+void init_audit_sockets() {
+	struct WinsockInit {
+		WinsockInit() {
+			WSADATA data{};
+			if (::WSAStartup(MAKEWORD(2, 2), &data) != 0) {
+				throw std::runtime_error("WSAStartup failed");
+			}
+		}
+		~WinsockInit() { (void)::WSACleanup(); }
+	};
+	static const WinsockInit initialized;
+}
+#else
+using AuditSocket = int;
+using AuditAddrLen = socklen_t;
+constexpr AuditSocket kInvalidAuditSocket = -1;
+constexpr int kAuditShutdown = SHUT_RDWR;
+void close_audit_socket(AuditSocket s) {
+	(void)::close(s);
+}
+void init_audit_sockets() {}
+#endif
+
+using AuditIoResult = decltype(::recv(AuditSocket{}, nullptr, 0, 0));
+
+std::string make_http_reply(int status, std::string_view body,
+							std::string_view extra_headers = {}) {
+	return "HTTP/1.1 " + std::to_string(status) +
+		   " Status\r\nContent-Length: " + std::to_string(body.size()) +
+		   "\r\nConnection: close\r\n" + std::string(extra_headers) + "\r\n" + std::string(body);
+}
+
+class QueuedLoopbackServer {
+public:
+	explicit QueuedLoopbackServer(std::vector<std::string> replies)
+		: replies_(replies.begin(), replies.end()) {
+		init_audit_sockets();
+		listener_ = ::socket(AF_INET, SOCK_STREAM, 0);
+		sockaddr_in addr{};
+		addr.sin_family = AF_INET;
+		addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		addr.sin_port = 0;
+		if (listener_ == kInvalidAuditSocket ||
+			::bind(listener_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
+			::listen(listener_, 8) != 0) {
+			return;
+		}
+		AuditAddrLen len = sizeof(addr);
+		::getsockname(listener_, reinterpret_cast<sockaddr*>(&addr), &len);
+		port_ = ntohs(addr.sin_port);
+		worker_ = std::thread([this] { serve(); });
+	}
+
+	~QueuedLoopbackServer() {
+		stopping_ = true;
+		if (listener_ != kInvalidAuditSocket) {
+			::shutdown(listener_, kAuditShutdown);
+			close_audit_socket(listener_);
+		}
+		if (worker_.joinable()) {
+			worker_.join();
+		}
+	}
+
+	QueuedLoopbackServer(const QueuedLoopbackServer&) = delete;
+	QueuedLoopbackServer& operator=(const QueuedLoopbackServer&) = delete;
+
+	[[nodiscard]] std::string base_url() const {
+		return "http://127.0.0.1:" + std::to_string(port_);
+	}
+
+	[[nodiscard]] std::vector<std::string> targets() const {
+		const std::scoped_lock lock(mutex_);
+		return targets_;
+	}
+
+private:
+	void serve() {
+		while (!stopping_) {
+			const AuditSocket conn = ::accept(listener_, nullptr, nullptr);
+			if (conn == kInvalidAuditSocket) {
+				return;
+			}
+			handle(conn);
+			close_audit_socket(conn);
+		}
+	}
+
+	void handle(AuditSocket conn) {
+		std::string req;
+		std::array<char, 4096> buf{};
+		while (req.find("\r\n\r\n") == std::string::npos) {
+			const AuditIoResult n = ::recv(conn, buf.data(), static_cast<int>(buf.size()), 0);
+			if (n <= 0) {
+				return;
+			}
+			req.append(buf.data(), static_cast<std::size_t>(n));
+		}
+		const std::size_t line_end = req.find("\r\n");
+		const std::string line = req.substr(0, line_end);
+		const std::size_t sp1 = line.find(' ');
+		const std::size_t sp2 = line.rfind(' ');
+		std::string target;
+		if (sp1 != std::string::npos && sp2 != std::string::npos && sp2 > sp1) {
+			target = line.substr(sp1 + 1, sp2 - sp1 - 1);
+		}
+
+		std::string reply;
+		{
+			const std::scoped_lock lock(mutex_);
+			targets_.push_back(target);
+			if (!replies_.empty()) {
+				reply = replies_.front();
+				if (replies_.size() > 1) {
+					replies_.pop_front();
+				}
+			} else {
+				reply = make_http_reply(500, "{}");
+			}
+		}
+#ifdef SO_NOSIGPIPE
+		const int no_sigpipe = 1;
+		(void)::setsockopt(conn, SOL_SOCKET, SO_NOSIGPIPE, &no_sigpipe, sizeof(no_sigpipe));
+#endif
+#ifdef MSG_NOSIGNAL
+		constexpr int kFlags = MSG_NOSIGNAL;
+#else
+		constexpr int kFlags = 0;
+#endif
+		std::size_t sent = 0;
+		while (sent < reply.size()) {
+			const int chunk = static_cast<int>(std::min(reply.size() - sent, std::size_t{65536}));
+			const AuditIoResult written = ::send(conn, reply.data() + sent, chunk, kFlags);
+			if (written <= 0) {
+				return;
+			}
+			sent += static_cast<std::size_t>(written);
+		}
+	}
+
+	std::deque<std::string> replies_;
+	AuditSocket listener_{kInvalidAuditSocket};
+	std::uint16_t port_{0};
+	std::atomic<bool> stopping_{false};
+	std::thread worker_;
+	mutable std::mutex mutex_;
+	std::vector<std::string> targets_;
+};
+
+// --- CSV edge cases ---
+
+TEST(CsvAuditTest, StripsUtf8BomAndHandlesBareCrAndCrlf) {
+	const DelimitedParser parser(DelimitedParser::Delimiter::Comma);
+	const std::string csv = "\xEF\xBB\xBF"
+							"DATE,STATION,NAME\r\n"
+							"2024-01-01,USW1,\"Line1\r\nLine2\"\r"
+							"2024-01-02,USW2,\"Quoted \"\"Name\"\"\"  ,extra\r\n";
+
+	const std::vector<std::string> header = parser.parse_header(csv);
+	ASSERT_EQ(header.size(), 3u);
+	EXPECT_EQ(header[0], "DATE");
+
+	const DataPointCollection dpc = parse_csv_data(csv);
+	ASSERT_EQ(dpc.columns.size(), 3u);
+	EXPECT_EQ(dpc.columns[0], "DATE");
+	ASSERT_EQ(dpc.records.size(), 2u);
+	EXPECT_EQ(dpc.records[0].date, "2024-01-01");
+	EXPECT_EQ(dpc.records[0].name, "Line1\r\nLine2");
+	EXPECT_EQ(dpc.records[1].name, "Quoted \"Name\"");
+}
+
+TEST(CsvAuditTest, HandlesTrailingSpaceAndStrayCharsAfterClosingQuote) {
+	const DelimitedParser parser(DelimitedParser::Delimiter::Comma);
+	EXPECT_EQ(parser.parse_line("\"a\" ,b"), (std::vector<std::string>{"a", "b"}));
+	EXPECT_EQ(parser.parse_line("\"a\"  "), (std::vector<std::string>{"a"}));
+	EXPECT_EQ(parser.parse_line("\"a\"x,b"), (std::vector<std::string>{"ax", "b"}));
+	EXPECT_EQ(parser.parse_line("\"a\" ,"), (std::vector<std::string>{"a", ""}));
+}
+
+TEST(CsvAuditTest, MissingColumnsAndStrictCoordsInCsvAndJson) {
+	const std::string csv = "\xEF\xBB\xBF"
+							"DATE,STATION,LATITUDE,LONGITUDE,ELEVATION,TMAX\r\n"
+							"2024-01-01,USW1,35.89junk,NaN,inf\r\n";
+	const DataPointCollection from_csv = parse_csv_data(csv);
+	ASSERT_EQ(from_csv.records.size(), 1u);
+	EXPECT_DOUBLE_EQ(from_csv.records[0].latitude, 0.0);
+	EXPECT_DOUBLE_EQ(from_csv.records[0].longitude, 0.0);
+	EXPECT_DOUBLE_EQ(from_csv.records[0].elevation, 0.0);
+	EXPECT_FALSE(from_csv.records[0].get("TMAX").has_value());
+
+	const std::string json = R"([{"DATE":"2024-01-01","STATION":"USW1","LATITUDE":"35.8917",)"
+							 R"("LONGITUDE":"-78.7833","ELEVATION":"124.4","TMAX":"120"},)"
+							 R"({"DATE":"2024-01-02","STATION":"USW1","PRCP":0.5}])";
+	DataPointCollection from_json;
+	ASSERT_TRUE(deserialize_data_point_collection(json, from_json));
+	ASSERT_EQ(from_json.records.size(), 2u);
+	EXPECT_DOUBLE_EQ(from_json.records[0].latitude, 35.8917);
+	EXPECT_DOUBLE_EQ(from_json.records[0].longitude, -78.7833);
+	EXPECT_DOUBLE_EQ(from_json.records[0].elevation, 124.4);
+	EXPECT_NE(std::find(from_json.columns.begin(), from_json.columns.end(), "PRCP"),
+			  from_json.columns.end());
+	EXPECT_EQ(from_json.records[1].get("PRCP"), "0.5");
+
+	DataPointCollection bad;
+	EXPECT_FALSE(deserialize_data_point_collection("[123]", bad).has_value());
+}
+
+// --- Retry-After & HTTP 429 quota clarity ---
+
+TEST(RetryAfterAuditTest, ParsesDeltaSecondsAndHttpDates) {
+	EXPECT_EQ(parse_retry_after("0"), std::chrono::seconds(0));
+	EXPECT_EQ(parse_retry_after(" 42 "), std::chrono::seconds(42));
+	EXPECT_FALSE(parse_retry_after("-5").has_value());
+	EXPECT_FALSE(parse_retry_after("+5").has_value());
+	EXPECT_FALSE(parse_retry_after("5abc").has_value());
+	EXPECT_FALSE(parse_retry_after("").has_value());
+
+	// Past IMF-fixdate clamps to 0s
+	EXPECT_EQ(parse_retry_after("Wed, 21 Oct 2015 07:28:00 GMT"), std::chrono::seconds(0));
+	// Future IMF-fixdate returns positive duration
+	const std::optional<std::chrono::seconds> future =
+		parse_retry_after("Fri, 01 Jan 2099 00:00:00 GMT");
+	ASSERT_TRUE(future.has_value());
+	EXPECT_GT(future->count(), 0);
+	EXPECT_FALSE(parse_retry_after("Fri, 31 Feb 2099 00:00:00 GMT").has_value());
+}
+
+TEST(RetryAfterAuditTest, ResponseDelayHonorsHeaderCappedByMaxDelay) {
+	RetryPolicy policy;
+	policy.initial_delay = 200ms;
+	policy.max_delay = 5000ms;
+	policy.jitter_factor = 0.0;
+
+	const HttpResponse with_small{429, "rate limited", {{"retry-after", "2"}}};
+	EXPECT_EQ(calculate_retry_delay(1, policy, with_small), 2000ms);
+
+	const HttpResponse with_huge{429, "rate limited", {{"Retry-After", "86400"}}};
+	EXPECT_EQ(calculate_retry_delay(1, policy, with_huge), 5000ms);
+
+	policy.respect_retry_after = false;
+	EXPECT_EQ(calculate_retry_delay(1, policy, with_small), 200ms);
+}
+
+TEST(RetryAfterAuditTest, DistinguishesDailyQuotaFromBurstRateLimit) {
+	const HttpResponse daily_429{
+		429,
+		R"({"status":"429","message":"Daily request quota exceeded"})",
+		{{"Retry-After", "3600"}, {"X-Request-Id", "req-99"}},
+	};
+	RetryPolicy policy;
+	EXPECT_FALSE(should_retry(daily_429, policy));
+
+	const Error quota_err = Error::from_response(daily_429);
+	EXPECT_EQ(quota_err.code, ErrorCode::QuotaExceeded);
+	EXPECT_EQ(quota_err.correlation_id, "req-99");
+	EXPECT_EQ(quota_err.retry_after, std::chrono::seconds(3600));
+	EXPECT_NE(quota_err.detail.find("00:00 UTC"), std::string::npos);
+	EXPECT_NE(quota_err.detail.find("Retry-After: 3600s"), std::string::npos);
+
+	const HttpResponse burst_429{
+		429,
+		R"({"status":"429","message":"Too many requests per second"})",
+		{{"Retry-After", "1"}},
+	};
+	EXPECT_TRUE(should_retry(burst_429, policy));
+	const Error burst_err = Error::from_response(burst_429);
+	EXPECT_EQ(burst_err.code, ErrorCode::RateLimited);
+	EXPECT_EQ(burst_err.retry_after, std::chrono::seconds(1));
+
+	// Object-shaped errors in Data Service response
+	const Error ds_err = Error::from_response(
+		400, R"({"errorMessage":"Bad Request","errors":[{"details":"invalid startDate"}]})");
+	EXPECT_EQ(ds_err.code, ErrorCode::InvalidRequest);
+	EXPECT_EQ(ds_err.detail, "invalid startDate");
+}
+
+// --- CDOClient bounds & pagination audit ---
+
+TEST(CdoAuditTest, RejectsInvalidLimitOffsetAndEmptyIdsWithoutSpendingQuota) {
+	CDOClient::Config cfg;
+	cfg.token = "tok";
+	cfg.http.base_url = "http://127.0.0.1:1";
+	cfg.rate_limit.daily_limit = 50;
+	CDOClient client(std::move(cfg));
+
+	CDOListParams bad_low;
+	bad_low.limit = 0;
+	EXPECT_EQ(client.get_datasets(bad_low).error().code, ErrorCode::InvalidRequest);
+
+	CDOListParams bad_high;
+	bad_high.limit = 1001;
+	EXPECT_EQ(client.get_stations(bad_high).error().code, ErrorCode::InvalidRequest);
+
+	CDOListParams bad_offset;
+	bad_offset.offset = 0;
+	EXPECT_EQ(client.get_locations(bad_offset).error().code, ErrorCode::InvalidRequest);
+
+	EXPECT_EQ(client.get_dataset("").error().code, ErrorCode::InvalidRequest);
+
+	GetDataParams empty_ds;
+	empty_ds.start_date = "2024-01-01";
+	empty_ds.end_date = "2024-01-02";
+	EXPECT_EQ(client.get_data(empty_ds).error().code, ErrorCode::InvalidRequest);
+	EXPECT_EQ(client.get_data_all(empty_ds).error().code, ErrorCode::InvalidRequest);
+
+	EXPECT_EQ(client.daily_requests_remaining(), 50);
+}
+
+TEST(CdoAuditTest, MultiPageGetDataAllAndNonProgressGuard) {
+	const std::string page1 =
+		R"({"metadata":{"resultset":{"offset":1,"count":3,"limit":2}},)"
+		R"("results":[{"date":"2024-01-01","datatype":"TMAX","station":"S1","value":10},)"
+		R"({"date":"2024-01-02","datatype":"TMAX","station":"S1","value":12}]})";
+	const std::string page2 =
+		R"({"metadata":{"resultset":{"offset":3,"count":3,"limit":2}},)"
+		R"("results":[{"date":"2024-01-03","datatype":"TMAX","station":"S1","value":14}]})";
+	QueuedLoopbackServer server({make_http_reply(200, page1), make_http_reply(200, page2)});
+
+	CDOClient::Config cfg;
+	cfg.token = "tok";
+	cfg.http.base_url = server.base_url();
+	cfg.rate_limit.daily_limit = 100;
+	CDOClient client(std::move(cfg));
+
+	GetDataParams params;
+	params.dataset_id = "GHCND";
+	params.start_date = "2024-01-01";
+	params.end_date = "2024-01-03";
+	params.limit = 2;
+
+	const Result<std::vector<DataRecord>> all = client.get_data_all(params);
+	ASSERT_TRUE(all.has_value()) << all.error().message;
+	ASSERT_EQ(all->size(), 3u);
+	EXPECT_DOUBLE_EQ((*all)[2].value, 14.0);
+	EXPECT_EQ(client.daily_requests_remaining(), 98);
+	const std::vector<std::string> targets = server.targets();
+	ASSERT_EQ(targets.size(), 2u);
+	EXPECT_NE(targets[0].find("offset=1"), std::string::npos);
+	EXPECT_NE(targets[1].find("offset=3"), std::string::npos);
+}
+
+// --- DataServiceClient & MonitoringClient loopback audit ---
+
+TEST(DataServiceAuditTest, KeepsCsvSeparatorsUnencodedAndSupportsSearch) {
+	const std::string search_body =
+		R"({"results":[{"station":"USW00013874","station_name":"RDU, NC US",)"
+		R"("lat":35.8917,"lon":-78.7833,"elevation":124.4,"datacoverage":1.0}]})";
+	const std::string raw_pdf = "%PDF-1.7\n";
+	QueuedLoopbackServer server({make_http_reply(200, search_body), make_http_reply(200, raw_pdf)});
+
+	DataServiceClient::Config cfg;
+	cfg.http.base_url = server.base_url();
+	DataServiceClient client(std::move(cfg));
+
+	// PDF rejected before touching network
+	DataRequestParams pdf_params;
+	pdf_params.dataset = "daily-summaries";
+	pdf_params.format = ResponseFormat::PDF;
+	EXPECT_EQ(client.get_data(pdf_params).error().code, ErrorCode::InvalidRequest);
+	EXPECT_TRUE(server.targets().empty());
+
+	// Search query preserves literal commas in stations/dataTypes/bbox while encoding opaque chars
+	DataSearchParams search;
+	search.dataset = "daily-summaries";
+	search.stations = std::vector<std::string>{"USW1", "A&B"};
+	search.data_types = std::vector<std::string>{"TMAX", "TMIN"};
+	search.bbox = "40.0,-80.0,35.0,-75.0";
+	search.text = "Raleigh NC";
+
+	const Result<std::vector<DataSearchResult>> found = client.search_data(search);
+	ASSERT_TRUE(found.has_value()) << found.error().message;
+	ASSERT_EQ(found->size(), 1u);
+	EXPECT_EQ((*found)[0].station_id, "USW00013874");
+	EXPECT_DOUBLE_EQ((*found)[0].latitude, 35.8917);
+
+	// Raw PDF succeeds via get_data_raw
+	pdf_params.bbox = "40.0,-80.0,35.0,-75.0";
+	const Result<std::string> raw = client.get_data_raw(pdf_params);
+	ASSERT_TRUE(raw.has_value()) << raw.error().message;
+	EXPECT_EQ(*raw, raw_pdf);
+
+	const std::vector<std::string> targets = server.targets();
+	ASSERT_EQ(targets.size(), 2u);
+	EXPECT_NE(targets[0].find("stations=USW1,A%26B"), std::string::npos);
+	EXPECT_NE(targets[0].find("dataTypes=TMAX,TMIN"), std::string::npos);
+	EXPECT_NE(targets[0].find("bbox=40.0,-80.0,35.0,-75.0"), std::string::npos);
+	EXPECT_NE(targets[0].find("text=Raleigh%20NC"), std::string::npos);
+	EXPECT_NE(targets[1].find("boundingBox=40.0,-80.0,35.0,-75.0"), std::string::npos);
+}
+
+TEST(MonitoringAuditTest, LoopbackEndToEndFeeds) {
+	const std::string cag_json =
+		R"({"description":{"title":"Global","units":"C","base_period":"1901-2000"},)"
+		R"("data":{"2024":{"departure":1.29}}})";
+	const std::string gistemp_csv = "\xEF\xBB\xBF"
+									"Banner\r\nYear,Jan,J-D\r\n2024,1.25,1.28\r\n";
+	const std::string nsidc_csv =
+		"year, mo, data-type, region, extent, area\r\n2024, 9, NRTSI-G, N, 4.28, 3.1\r\n";
+
+	QueuedLoopbackServer server({
+		make_http_reply(200, cag_json),
+		make_http_reply(200, gistemp_csv),
+		make_http_reply(200, nsidc_csv),
+	});
+
+	MonitoringClient::Config cfg;
+	cfg.http.base_url = server.base_url();
+	MonitoringClient client(std::move(cfg));
+
+	const Result<CagSeries> cag = client.get_cag_global_annual(2024, 2024);
+	ASSERT_TRUE(cag.has_value()) << cag.error().message;
+	ASSERT_EQ(cag->data.size(), 1u);
+	EXPECT_DOUBLE_EQ(cag->data[0].value, 1.29);
+
+	const Result<GistempSeries> gistemp = client.get_gistemp_global();
+	ASSERT_TRUE(gistemp.has_value()) << gistemp.error().message;
+	ASSERT_EQ(gistemp->annual.size(), 1u);
+	EXPECT_DOUBLE_EQ(gistemp->annual[0].value, 1.28);
+
+	const Result<SeaIceSeries> ice = client.get_nsidc_arctic_extent(true, 9);
+	ASSERT_TRUE(ice.has_value()) << ice.error().message;
+	ASSERT_EQ(ice->extent.size(), 1u);
+	EXPECT_EQ(ice->extent[0].period, "2024-09");
+	EXPECT_DOUBLE_EQ(ice->extent[0].value, 4.28);
+}
+
+} // namespace
+} // namespace ncei

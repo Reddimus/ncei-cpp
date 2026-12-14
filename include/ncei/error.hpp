@@ -1,14 +1,18 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <string>
 #include <string_view>
 
 namespace ncei {
 
+struct HttpResponse;
+
 /// Error codes for NCEI SDK operations
-enum class ErrorCode {
+enum class ErrorCode : std::uint8_t {
 	Ok = 0,
 	NetworkError,
 	RateLimited,
@@ -51,47 +55,51 @@ enum class ErrorCode {
 /// Error information returned by SDK operations.
 /// Handles CDO, Data Service, and RFC 7807 error formats.
 struct Error {
-	ErrorCode code;
-	std::string message;
+	ErrorCode code{ErrorCode::Ok};
+	std::string message{};
 	int http_status{0};
-	std::string correlation_id;
-	std::string detail;
+	std::string correlation_id{};
+	std::string detail{};
+	std::optional<std::chrono::seconds> retry_after{};
 
 	[[nodiscard]] constexpr bool is_ok() const noexcept { return code == ErrorCode::Ok; }
 
-	[[nodiscard]] static Error ok() { return {ErrorCode::Ok, ""}; }
+	[[nodiscard]] static Error ok() { return {.code = ErrorCode::Ok, .message = ""}; }
 
 	[[nodiscard]] static Error network(std::string msg) {
-		return {ErrorCode::NetworkError, std::move(msg)};
+		return {.code = ErrorCode::NetworkError, .message = std::move(msg)};
 	}
 
 	[[nodiscard]] static Error parse(std::string msg) {
-		return {ErrorCode::ParseError, std::move(msg)};
+		return {.code = ErrorCode::ParseError, .message = std::move(msg)};
 	}
 
 	[[nodiscard]] static Error not_found(std::string msg) {
-		return {ErrorCode::NotFound, std::move(msg)};
+		return {.code = ErrorCode::NotFound, .message = std::move(msg)};
 	}
 
 	[[nodiscard]] static Error rate_limited(std::string msg) {
-		return {ErrorCode::RateLimited, std::move(msg)};
+		return {.code = ErrorCode::RateLimited, .message = std::move(msg)};
 	}
 
 	[[nodiscard]] static Error quota_exceeded(std::string msg) {
-		return {ErrorCode::QuotaExceeded, std::move(msg)};
+		return {.code = ErrorCode::QuotaExceeded, .message = std::move(msg)};
 	}
 
 	[[nodiscard]] static Error server(std::string msg) {
-		return {ErrorCode::ServerError, std::move(msg)};
+		return {.code = ErrorCode::ServerError, .message = std::move(msg)};
 	}
 
 	[[nodiscard]] static Error invalid_request(std::string msg) {
-		return {ErrorCode::InvalidRequest, std::move(msg)};
+		return {.code = ErrorCode::InvalidRequest, .message = std::move(msg)};
 	}
 
 	/// Create an Error from an HTTP response status code and body
 	[[nodiscard]] static Error from_response(int status, const std::string& body,
 											 const std::string& correlation_id = {});
+
+	/// Create an Error from a full HttpResponse, extracting Retry-After and correlation headers
+	[[nodiscard]] static Error from_response(const HttpResponse& response);
 };
 
 /// Result type for SDK operations

@@ -6,9 +6,36 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-14
+
+### Added
+
+- `DataServiceClient::search_data()` and `deserialize_data_search_results()` supporting `/search/v1/data` queries and both envelope (`{"results":[...]}`) and array responses.
+- `Error::retry_after` field and `Error::from_response(const HttpResponse&)` overload extracting `Retry-After` and correlation headers (`X-Correlation-Id`, `X-Request-Id`).
+- `parse_retry_after()` supporting HTTP delta-seconds and RFC 9110 IMF-fixdate headers, plus `RetryPolicy::respect_retry_after` (clamped at `max_delay`).
+- Opt-in Google Benchmark suite (`NCEI_BUILD_BENCHMARKS`, `google/benchmark v1.10.0`) with isolated allocation counters in `benchmarks/alloc_counter.{hpp,cpp}` covering CDO paginated JSON and Access Data Service CSV/JSON parsing.
+- Opt-in LLVM Clang `libFuzzer` targets (`NCEI_BUILD_FUZZERS`, `tests/fuzz/`) covering CDO JSON, Data Service JSON/CSV, Monitoring feeds, and `DateRange`/URL encoding, paired with a committed seed corpus (`tests/fuzz/corpus/`, `.gitattributes -text`) replayed deterministically on exact-sized heap buffers in CTest.
+- Deterministic `SplitMix64` property-based tests (`tests/test_properties.cpp`) for calendar arithmetic, RFC 4180 CSV round-trips, URL encoding invariants, and single/multi-threaded `RateLimiter` budget conservation.
+- Build hardening flags: `NCEI_ENABLE_THREAD_SANITIZER`, `NCEI_WARNINGS_AS_ERRORS`, non-recoverable `-fno-sanitize-recover=all` on `NCEI_ENABLE_SANITIZERS`, `CMAKE_CXX_SCAN_FOR_MODULES OFF`, and `.clang-tidy` configuration.
+- CI coverage for ASan+UBSan, TSan, Clang 19 libFuzzer corpus replay (`-runs=0`), Clang 18 `libc++` `clang-tidy`, Linux arm64, and Windows vcpkg manifest mode.
+- Doxygen configuration (`docs/Doxyfile`, `WARN_AS_ERROR = FAIL_ON_WARNINGS`), `make docs`, `.github/workflows/docs.yml` (GitHub Pages), architecture SVG diagram, Mermaid sequence diagrams, and terminal walkthrough GIF/preview.
+- Packaging scaffolding for vcpkg (`vcpkg.json`, `ports/ncei-cpp/`, `versions/`) and Homebrew (`Formula/ncei-cpp.rb`) with offline `glaze v9.1.0` staging.
+
+### Changed
+
+- Upgraded `glaze` to `v9.1.0` and switched `glaze` and `googletest` (`v1.18.0`) `FetchContent` declarations to pinned release archives with SHA-256 verification.
+- Updated `ClientConfig::user_agent` default to `ncei-cpp/0.5.0` and narrowed `ErrorCode` underlying type to `std::uint8_t`.
+- Factored shared HTTP response checking, query building, numeric parsing, and Glaze deserialization helpers across `CDOClient`, `DataServiceClient`, `MonitoringClient`, and model translation units to eliminate duplicated code blocks.
+- Expanded `README.md` and `CONTRIBUTING.md` with plain-language API comparisons, compiler/dependency floors, NetCDF/PDF scope caveats, sanitizer/static-analysis commands, and safe scratch-directory fuzzing recipes.
+
 ### Fixed
 
 - Enforce the Release parse benchmark limit when CMake supplies an empty argument.
+- Prevent `RateLimiter::acquire()` and `acquire_for()` from blocking when the UTC daily quota is already exhausted; fail fast with `ErrorCode::QuotaExceeded` and clear UTC reset details.
+- Distinguish HTTP 429 daily-quota exhaustion (`ErrorCode::QuotaExceeded`, non-retried) from burst throttling (`ErrorCode::RateLimited`, retried with `Retry-After`).
+- Validate CDO `limit` (`[1, 1000]`), `offset` (`>= 1`), and required non-empty IDs/dataset parameters upfront before consuming rate-limit quota; reject PDF/NetCDF in `DataServiceClient::get_data()` before sending an HTTP request.
+- Strip UTF-8 BOMs in `DelimitedParser`, handle bare CR and CRLF line endings alongside quoted newlines, avoid phantom columns after closing quotes, accept stringified coordinates and sparse column unions in Access Data Service JSON, and preserve literal comma separators in `boundingBox`/`bbox` query parameters.
+- Support object-shaped entries in Access Data Service `errors` payloads and honor custom `base_url` overrides in `MonitoringClient` for loopback testing and mirrors.
 
 ## [0.4.0] - 2026-10-25
 
@@ -199,7 +226,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   location_categories, locations, stations, data) + Data Service
   (data, metadata)
 
-[Unreleased]: https://github.com/Reddimus/ncei-cpp/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/Reddimus/ncei-cpp/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/Reddimus/ncei-cpp/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Reddimus/ncei-cpp/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/Reddimus/ncei-cpp/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Reddimus/ncei-cpp/compare/v0.2.0...v0.3.0

@@ -14,22 +14,25 @@ add_executable(ncei_tests
     test_data_service_models.cpp
     test_data_service_client.cpp
     test_climate_index.cpp
+    test_audit_v05.cpp
+    test_properties.cpp
+    test_fuzz_corpus.cpp
+    fuzz/fuzz_inputs.cpp
 )
 target_link_libraries(ncei_tests PRIVATE
     ncei_core ncei_http ncei_models ncei_cdo ncei_data
     GTest::gtest_main GTest::gmock
 )
-target_include_directories(ncei_tests PRIVATE ${glaze_SOURCE_DIR}/include)
+target_include_directories(ncei_tests SYSTEM PRIVATE ${glaze_SOURCE_DIR}/include)
+target_compile_definitions(ncei_tests PRIVATE
+    NCEI_FUZZ_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fuzz/corpus"
+)
+ncei_apply_warnings(ncei_tests)
 include(GoogleTest)
 gtest_discover_tests(ncei_tests)
 
-if(NOT MSVC)
-    target_compile_options(ncei_tests PRIVATE -Wall -Wextra -Wpedantic)
-endif()
-
-# Glaze deserializer tests — verifies the migration's parse output matches
-# the pre-migration shape (null-safety, missing-field defaults, dynamic
-# DataPoint attributes, CDO metadata envelope).
+# Glaze deserializer tests — verifies parse output shape, null-safety,
+# missing-field defaults, dynamic DataPoint attributes, and CDO envelopes.
 add_executable(ncei_glaze_test
     glaze_test.cpp
 )
@@ -37,28 +40,20 @@ target_link_libraries(ncei_glaze_test PRIVATE
     gtest_main
     ncei_core ncei_models
 )
-target_include_directories(ncei_glaze_test PRIVATE ${glaze_SOURCE_DIR}/include)
-if(NOT MSVC)
-    target_compile_options(ncei_glaze_test PRIVATE -Wall -Wextra -Wpedantic)
-endif()
+target_include_directories(ncei_glaze_test SYSTEM PRIVATE ${glaze_SOURCE_DIR}/include)
+ncei_apply_warnings(ncei_glaze_test)
 add_test(NAME ncei_glaze_test COMMAND ncei_glaze_test)
 
-# Glaze parse-throughput regression guard. The bench parses a representative
-# CDO /stations list response (metadata envelope + 100 CDOStation results,
-# ~21 KB) 1k times and asserts us/op stays under a cap. ctest --timeout = 30s;
-# actual wall-clock is ~100ms on x86_64-v3, so the timeout fires only on
-# catastrophic regression.
+# Glaze parse-throughput regression guard.
 add_executable(ncei_parse_benchmark
     parse_benchmark.cpp
 )
 target_link_libraries(ncei_parse_benchmark PRIVATE
     ncei_core ncei_models
 )
-target_include_directories(ncei_parse_benchmark PRIVATE ${glaze_SOURCE_DIR}/include)
-if(NOT MSVC)
-    target_compile_options(ncei_parse_benchmark PRIVATE -Wall -Wextra -Wpedantic)
-endif()
-if(NCEI_ENABLE_SANITIZERS OR NCEI_ENABLE_COVERAGE)
+target_include_directories(ncei_parse_benchmark SYSTEM PRIVATE ${glaze_SOURCE_DIR}/include)
+ncei_apply_warnings(ncei_parse_benchmark)
+if(NCEI_ENABLE_SANITIZERS OR NCEI_ENABLE_THREAD_SANITIZER OR NCEI_ENABLE_COVERAGE)
     add_test(NAME ncei_parse_benchmark COMMAND ncei_parse_benchmark --no-timing)
 else()
     add_test(NAME ncei_parse_benchmark COMMAND ncei_parse_benchmark $<$<CONFIG:Debug>:--no-timing>)

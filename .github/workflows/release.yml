@@ -18,7 +18,7 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
 
@@ -27,8 +27,8 @@ jobs:
         # `project(ncei-cpp VERSION X.Y.Z ...)` field in
         # CMakeLists.txt. Without this guard the two can drift
         # silently and corrupt `find_package(ncei-cpp VERSION
-        # X.Y.Z)` consumer queries (the generated
-        # ncei-cppConfigVersion.cmake tracks PROJECT_VERSION).
+        # X.Y.Z)` consumer queries (the installed
+        # nceiConfigVersion.cmake tracks PROJECT_VERSION).
         run: |
           tag="${GITHUB_REF#refs/tags/}"
           version="${tag#v}"

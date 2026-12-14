@@ -23,6 +23,10 @@
 
 namespace ncei {
 
+inline constexpr std::int32_t kCdoMinLimit = 1;
+inline constexpr std::int32_t kCdoMaxLimit = 1000;
+inline constexpr std::int32_t kCdoMinOffset = 1;
+
 struct CDOListParams {
 	std::optional<std::string> dataset_id;
 	std::optional<std::string> location_id;

@@ -1,0 +1,8 @@
+{
+  "name": "ncei-cpp",
+  "version-semver": "0.5.0",
+  "builtin-baseline": "9eec002df1cd109f8f104cd966a763daf9751489",
+  "dependencies": [
+    "curl"
+  ]
+}

@@ -22,8 +22,8 @@ public:
 		std::uint16_t max_tokens = 5;					///< Maximum tokens (5/sec for CDO)
 		std::chrono::milliseconds refill_interval{200}; ///< Time to add one token (200ms = 5/sec)
 		std::uint16_t initial_tokens = 5;				///< Starting tokens
-		std::optional<std::chrono::milliseconds> max_wait; // Max time to wait
-		std::int32_t daily_limit{10000};				   ///< Daily request limit (0 = no limit)
+		std::optional<std::chrono::milliseconds> max_wait{std::nullopt}; // Max time to wait
+		std::int32_t daily_limit{10000}; ///< Daily request limit (0 = no limit)
 	};
 
 	explicit RateLimiter(Config config);

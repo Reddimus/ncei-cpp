@@ -25,6 +25,7 @@ struct RetryPolicy {
 	bool retry_on_network_error{true};
 	bool retry_on_rate_limit{true};
 	bool retry_on_server_error{true}; // 5xx errors
+	bool respect_retry_after{true};	  // Honor HTTP Retry-After header (capped at max_delay)
 };
 
 /// Result of a retry operation
@@ -35,10 +36,24 @@ struct RetryResult {
 	bool succeeded;
 };
 
+/// Parse an HTTP Retry-After header value (delta-seconds or IMF-fixdate) into seconds.
+[[nodiscard]] std::optional<std::chrono::seconds>
+parse_retry_after(std::string_view value) noexcept;
+
+/// Extract and parse the Retry-After header from an HttpResponse (case-insensitive).
+[[nodiscard]] std::optional<std::chrono::seconds>
+parse_retry_after(const HttpResponse& response) noexcept;
+
+/// True when an HTTP 429 response indicates daily quota exhaustion rather than burst throttling.
+[[nodiscard]] bool is_daily_quota_response(int status_code, std::string_view body) noexcept;
+
 /// Determines if a response should be retried
 [[nodiscard]] inline bool should_retry(const HttpResponse& response,
 									   const RetryPolicy& policy) noexcept {
 	if (response.status_code == 429) {
+		if (is_daily_quota_response(response.status_code, response.body)) {
+			return false;
+		}
 		return policy.retry_on_rate_limit;
 	}
 	if (policy.retry_on_server_error && response.status_code >= 500 && response.status_code < 600) {
@@ -82,6 +97,29 @@ struct RetryResult {
 	return std::chrono::milliseconds{static_cast<std::int64_t>(delay_ms)};
 }
 
+/// Calculate delay for a retryable HTTP response, honoring Retry-After when configured.
+[[nodiscard]] inline std::chrono::milliseconds calculate_retry_delay(std::uint8_t attempt,
+																	 const RetryPolicy& policy,
+																	 const HttpResponse& response) {
+	if (policy.respect_retry_after) {
+		const std::optional<std::chrono::seconds> header_delay = parse_retry_after(response);
+		if (header_delay) {
+			const std::chrono::milliseconds maximum =
+				std::max(policy.max_delay, std::chrono::milliseconds::zero());
+			const std::chrono::seconds clamped_sec =
+				std::max(*header_delay, std::chrono::seconds::zero());
+			const std::chrono::seconds max_sec =
+				std::chrono::duration_cast<std::chrono::seconds>(maximum);
+			if (clamped_sec >= max_sec) {
+				return maximum;
+			}
+			return std::min(std::chrono::duration_cast<std::chrono::milliseconds>(clamped_sec),
+							maximum);
+		}
+	}
+	return calculate_retry_delay(attempt, policy);
+}
+
 /// Execute an HTTP request with retry logic
 template <typename Operation>
 [[nodiscard]] Result<HttpResponse> with_retry(Operation&& operation, const RetryPolicy& policy) {
@@ -91,7 +129,7 @@ template <typename Operation>
 		if (result.has_value()) {
 			// Check if we should retry based on response
 			if (should_retry(*result, policy) && attempt < policy.max_attempts) {
-				std::chrono::milliseconds delay = calculate_retry_delay(attempt, policy);
+				std::chrono::milliseconds delay = calculate_retry_delay(attempt, policy, *result);
 				std::this_thread::sleep_for(delay);
 				continue;
 			}

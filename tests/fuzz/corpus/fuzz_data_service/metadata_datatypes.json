@@ -1,0 +1,1 @@
+{"id":"daily-summaries","name":"Daily Summaries","dataTypes":[{"id":"TMAX","name":"Maximum Temperature","dataType":"number","units":"celsius","scaleFactor":0.1}]}

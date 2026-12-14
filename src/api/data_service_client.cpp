@@ -2,12 +2,10 @@
 
 #include "ncei/models/common.hpp"
 
-#include <format>
-#include <iterator>
-#include <stdexcept>
 #include <utility>
 
 #include "../url.hpp"
+#include "client_detail.hpp"
 
 namespace ncei {
 
@@ -32,91 +30,74 @@ DataServiceClient::DataServiceClient(DataServiceClient&&) noexcept = default;
 DataServiceClient& DataServiceClient::operator=(DataServiceClient&&) noexcept = default;
 
 HttpClient& DataServiceClient::http_client() {
-	if (!impl_) {
-		throw std::logic_error("Moved-from client");
-	}
-	return impl_->http;
+	return detail::require_http(impl_);
 }
 
 const HttpClient& DataServiceClient::http_client() const {
-	if (!impl_) {
-		throw std::logic_error("Moved-from client");
-	}
-	return impl_->http;
+	return detail::require_http(impl_);
 }
 
 Result<HttpResponse> DataServiceClient::do_get(std::string_view path) {
-	if (!impl_) {
-		return std::unexpected(Error::network("Client not initialized"));
-	}
-	return with_retry([&]() -> Result<HttpResponse> { return impl_->http.get(path); },
-					  impl_->retry);
+	return detail::get_with_retry(impl_, path);
 }
 
+namespace {
+
+template <typename Params>
+void append_common_service_params(detail::QueryBuilder& query, const Params& params) {
+	query.add_encoded("dataset", params.dataset);
+	query.add_opt("startDate", params.start_date);
+	query.add_opt("endDate", params.end_date);
+	query.add_opt_csv("stations", params.stations);
+	query.add_opt_csv("dataTypes", params.data_types);
+}
+
+} // namespace
+
 std::string DataServiceClient::build_data_query(const DataRequestParams& params) {
-	std::string url = std::format("/data/v1?dataset={}", detail::encode(params.dataset));
-	url.reserve(url.size() + 256);
-	std::back_insert_iterator<std::string> out(url);
+	detail::QueryBuilder query("/data/v1");
+	append_common_service_params(query, params);
+	if (params.format) {
+		query.add_raw("format", to_string(*params.format));
+	}
+	query.add_opt("units", params.units);
+	query.add_opt_csv_string("boundingBox", params.bbox);
+	query.add_opt_bool("includeAttributes", params.include_attributes);
+	query.add_opt_bool("includeStationName", params.include_station_name);
+	query.add_opt_bool("includeStationLocation", params.include_station_location);
+	return std::move(query).finish();
+}
 
-	if (params.start_date) {
-		std::format_to(out, "&startDate={}", detail::encode(*params.start_date));
-	}
-	if (params.end_date) {
-		std::format_to(out, "&endDate={}", detail::encode(*params.end_date));
-	}
-	if (params.stations) {
-		bool first = true;
-		for (const std::string& station : *params.stations) {
-			std::format_to(out, "{}{}", first ? "&stations=" : ",", detail::encode(station));
-			first = false;
-		}
-	}
-	if (params.data_types) {
-		bool first = true;
-		for (const std::string& dt : *params.data_types) {
-			std::format_to(out, "{}{}", first ? "&dataTypes=" : ",", detail::encode(dt));
-			first = false;
-		}
-	}
-	if (params.format)
-		std::format_to(out, "&format={}", to_string(*params.format));
-	if (params.units)
-		std::format_to(out, "&units={}", detail::encode(*params.units));
-	if (params.bbox)
-		std::format_to(out, "&boundingBox={}", detail::encode(*params.bbox));
-	if (params.include_attributes) {
-		std::format_to(out, "&includeAttributes={}", *params.include_attributes ? "true" : "false");
-	}
-	if (params.include_station_name) {
-		std::format_to(out, "&includeStationName={}",
-					   *params.include_station_name ? "true" : "false");
-	}
-	if (params.include_station_location) {
-		std::format_to(out, "&includeStationLocation={}",
-					   *params.include_station_location ? "true" : "false");
-	}
-
-	return url;
+std::string DataServiceClient::build_search_query(const DataSearchParams& params) {
+	detail::QueryBuilder query("/search/v1/data");
+	append_common_service_params(query, params);
+	query.add_opt_csv_string("bbox", params.bbox);
+	query.add_opt("text", params.text);
+	return std::move(query).finish();
 }
 
 Result<DataPointCollection> DataServiceClient::get_data(const DataRequestParams& params) {
-	std::string query = build_data_query(params);
-	Result<HttpResponse> response = do_get(query);
+	if (params.dataset.empty()) {
+		return std::unexpected(Error::invalid_request("Data Service dataset must not be empty"));
+	}
+	const ResponseFormat fmt = params.format.value_or(ResponseFormat::CSV);
+	if (fmt == ResponseFormat::PDF || fmt == ResponseFormat::NetCDF) {
+		return std::unexpected(
+			Error::invalid_request("PDF/NetCDF formats cannot be parsed as DataPointCollection; "
+								   "use get_data_raw() instead"));
+	}
+
+	Result<HttpResponse> response = detail::check_http_ok(do_get(build_data_query(params)));
 	if (!response) {
 		return std::unexpected(response.error());
 	}
-	if (response->status_code != 200) {
-		return std::unexpected(Error::from_response(response->status_code, response->body));
-	}
-
-	ResponseFormat fmt = params.format.value_or(ResponseFormat::CSV);
 
 	switch (fmt) {
 		case ResponseFormat::CSV:
 			return parse_csv_data(response->body);
 		case ResponseFormat::JSON: {
 			DataPointCollection dpc;
-			Result<void> ec = deserialize_data_point_collection(response->body, dpc);
+			const Result<void> ec = deserialize_data_point_collection(response->body, dpc);
 			if (!ec) {
 				return std::unexpected(ec.error());
 			}
@@ -126,42 +107,37 @@ Result<DataPointCollection> DataServiceClient::get_data(const DataRequestParams&
 			return parse_ssv_data(response->body);
 		case ResponseFormat::PDF:
 		case ResponseFormat::NetCDF:
-			return std::unexpected(Error::invalid_request(
-				"PDF/NetCDF formats cannot be parsed as DataPointCollection; "
-				"use get_data_raw() instead"));
+			break;
 	}
-
 	return std::unexpected(Error::invalid_request("Unknown response format"));
 }
 
 Result<std::string> DataServiceClient::get_data_raw(const DataRequestParams& params) {
-	std::string query = build_data_query(params);
-	Result<HttpResponse> response = do_get(query);
+	if (params.dataset.empty()) {
+		return std::unexpected(Error::invalid_request("Data Service dataset must not be empty"));
+	}
+	Result<HttpResponse> response = detail::check_http_ok(do_get(build_data_query(params)));
 	if (!response) {
 		return std::unexpected(response.error());
-	}
-	if (response->status_code != 200) {
-		return std::unexpected(Error::from_response(response->status_code, response->body));
 	}
 	return std::move(response->body);
 }
 
-Result<DatasetMetadata> DataServiceClient::get_dataset_metadata(const std::string& dataset_id) {
-	std::string path = "/support/v3/datasets/" + detail::encode(dataset_id) + ".json";
-	Result<HttpResponse> response = do_get(path);
-	if (!response) {
-		return std::unexpected(response.error());
+Result<std::vector<DataSearchResult>>
+DataServiceClient::search_data(const DataSearchParams& params) {
+	if (params.dataset.empty()) {
+		return std::unexpected(Error::invalid_request("Data Service dataset must not be empty"));
 	}
-	if (response->status_code != 200) {
-		return std::unexpected(Error::from_response(response->status_code, response->body));
-	}
+	return detail::parse_http_body<std::vector<DataSearchResult>>(
+		do_get(build_search_query(params)), deserialize_data_search_results);
+}
 
-	DatasetMetadata meta;
-	Result<void> ec = deserialize_dataset_metadata(response->body, meta);
-	if (!ec) {
-		return std::unexpected(ec.error());
+Result<DatasetMetadata> DataServiceClient::get_dataset_metadata(const std::string& dataset_id) {
+	if (dataset_id.empty()) {
+		return std::unexpected(Error::invalid_request("Dataset ID must not be empty"));
 	}
-	return meta;
+	const std::string path = "/support/v3/datasets/" + detail::encode(dataset_id) + ".json";
+	return detail::parse_http_body<DatasetMetadata>(do_get(path), deserialize_dataset_metadata);
 }
 
 } // namespace ncei

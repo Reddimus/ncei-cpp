@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 490" width="1080" height="490" role="img" aria-labelledby="title desc">
+  <title id="title">ncei-cpp Architecture and Rate-Limit Overview</title>
+  <desc id="desc">Layered architecture of ncei-cpp contrasting CDOClient with dual token-bucket and UTC daily rate limiting, tokenless DataServiceClient, and tokenless MonitoringClient over libcurl and private Glaze v9.1.0 parsing.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+    <linearGradient id="cdoGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1d4ed8"/>
+      <stop offset="100%" stop-color="#1e40af"/>
+    </linearGradient>
+    <linearGradient id="dsGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0f766e"/>
+      <stop offset="100%" stop-color="#115e59"/>
+    </linearGradient>
+    <linearGradient id="monGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#6d28d9"/>
+      <stop offset="100%" stop-color="#5b21b6"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+    </marker>
+    <style>
+      .h1 { font: 700 18px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; fill: #f8fafc; }
+      .sub { font: 400 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; fill: #94a3b8; }
+      .cardTitle { font: 700 14px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; fill: #ffffff; }
+      .badge { font: 600 10px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #e2e8f0; }
+      .body { font: 400 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; fill: #cbd5e1; }
+      .mono { font: 500 10px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #93c5fd; }
+      .layerTitle { font: 700 13.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; fill: #f1f5f9; }
+      .small { font: 400 11px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; fill: #94a3b8; }
+    </style>
+  </defs>
+
+  <rect width="1080" height="490" rx="14" fill="url(#bg)"/>
+
+  <!-- Header -->
+  <text x="30" y="34" class="h1">ncei-cpp v0.5.0 — Client Architecture &amp; Dual Rate-Limit Pipeline</text>
+  <text x="30" y="54" class="sub">Umbrella target ncei::ncei • C++23 std::expected&lt;T, Error&gt; • Private Glaze v9.1.0 boundary</text>
+
+  <!-- Tier 1: Three 328px Client Cards (x = 30, 376, 722; gap = 18; right margin = 30) -->
+  <!-- CDOClient -->
+  <rect x="30" y="72" width="328" height="146" rx="10" fill="#172554" stroke="#3b82f6" stroke-width="1.5"/>
+  <rect x="30" y="72" width="328" height="34" rx="10" fill="url(#cdoGrad)"/>
+  <rect x="30" y="94" width="328" height="12" fill="url(#cdoGrad)"/>
+  <text x="44" y="94" class="cardTitle">CDOClient</text>
+  <rect x="260" y="80" width="84" height="18" rx="9" fill="#0f172a" fill-opacity="0.45"/>
+  <text x="302" y="93" text-anchor="middle" class="badge">TOKEN AUTH</text>
+  <text x="44" y="126" class="body">• 7 CDO v2 endpoints + single-ID lookups</text>
+  <text x="44" y="146" class="body">• get_data_all(): 1-yr chunks + 1-based paging</text>
+  <text x="44" y="166" class="body">• Validates limit [1..1000] &amp; offset &gt;= 1</text>
+  <text x="44" y="186" class="body">• Dual budget: 5 req/sec + 10,000/day UTC</text>
+  <text x="44" y="206" class="mono">ncei_cdo • cdo-web/api/v2/*</text>
+
+  <!-- DataServiceClient -->
+  <rect x="376" y="72" width="328" height="146" rx="10" fill="#134e4a" stroke="#14b8a6" stroke-width="1.5"/>
+  <rect x="376" y="72" width="328" height="34" rx="10" fill="url(#dsGrad)"/>
+  <rect x="376" y="94" width="328" height="12" fill="url(#dsGrad)"/>
+  <text x="390" y="94" class="cardTitle">DataServiceClient</text>
+  <rect x="614" y="80" width="76" height="18" rx="9" fill="#0f172a" fill-opacity="0.45"/>
+  <text x="652" y="93" text-anchor="middle" class="badge">TOKENLESS</text>
+  <text x="390" y="126" class="body">• Bulk Data (v1), Search (v1), Metadata (v3)</text>
+  <text x="390" y="146" class="body">• Parsed CSV, JSON, SSV → DataPointCollection</text>
+  <text x="390" y="166" class="body">• Raw PDF / NetCDF bytes via get_data_raw()</text>
+  <text x="390" y="186" class="body">• Preserves literal commas in CSV query lists</text>
+  <text x="390" y="206" class="mono">ncei_data • access/services/{data,search,support}</text>
+
+  <!-- MonitoringClient -->
+  <rect x="722" y="72" width="328" height="146" rx="10" fill="#2e1065" stroke="#8b5cf6" stroke-width="1.5"/>
+  <rect x="722" y="72" width="328" height="34" rx="10" fill="url(#monGrad)"/>
+  <rect x="722" y="94" width="328" height="12" fill="url(#monGrad)"/>
+  <text x="736" y="94" class="cardTitle">MonitoringClient</text>
+  <rect x="960" y="80" width="76" height="18" rx="9" fill="#0f172a" fill-opacity="0.45"/>
+  <text x="998" y="93" text-anchor="middle" class="badge">TOKENLESS</text>
+  <text x="736" y="126" class="body">• NCEI Climate at a Glance global anomalies</text>
+  <text x="736" y="146" class="body">• NASA GISTEMP v4 annual temperature index</text>
+  <text x="736" y="166" class="body">• NSIDC Sea Ice Index v4 (monthly &amp; daily)</text>
+  <text x="736" y="186" class="body">• Multi-host routing + base_url mirror support</text>
+  <text x="736" y="206" class="mono">ncei_data • ncei.noaa.gov • giss • nsidc</text>
+
+  <!-- Connectors Tier 1 -> Tier 2 -->
+  <line x1="194" y1="218" x2="194" y2="250" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="540" y1="218" x2="540" y2="250" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="886" y1="218" x2="886" y2="250" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- Tier 2: Control, Transport & Deserialization -->
+  <rect x="30" y="254" width="328" height="110" rx="10" fill="#1e293b" stroke="#475569" stroke-width="1.5"/>
+  <text x="44" y="278" class="layerTitle">Dual Budget RateLimiter &amp; Retry</text>
+  <text x="44" y="298" class="body">• Burst bucket: 5 tokens / 200ms (thread-safe)</text>
+  <text x="44" y="317" class="body">• Daily cap: 10k/day UTC 00:00 reset, fail-fast</text>
+  <text x="44" y="336" class="body">• Retries charge both budgets; Retry-After cap</text>
+  <text x="44" y="354" class="small">429 daily quota → QuotaExceeded (no retry)</text>
+
+  <rect x="376" y="254" width="328" height="110" rx="10" fill="#1e293b" stroke="#475569" stroke-width="1.5"/>
+  <text x="390" y="278" class="layerTitle">HttpClient (ncei_http • libcurl 7.85+)</text>
+  <text x="390" y="298" class="body">• Read-only GET locked to http &amp; https</text>
+  <text x="390" y="317" class="body">• 64 MiB default decompressed body limit</text>
+  <text x="390" y="336" class="body">• Disables auto-redirects when token set</text>
+  <text x="390" y="354" class="small">Reads Retry-After &amp; X-Correlation-Id headers</text>
+
+  <rect x="722" y="254" width="328" height="110" rx="10" fill="#1e293b" stroke="#475569" stroke-width="1.5"/>
+  <text x="736" y="278" class="layerTitle">Models (ncei_models • Glaze v9.1.0)</text>
+  <text x="736" y="298" class="body">• Private compile-time reflection (no leak)</text>
+  <text x="736" y="317" class="body">• Bounded string_view reads (no NUL needed)</text>
+  <text x="736" y="336" class="body">• Null scalars keep defaults; atomic swap</text>
+  <text x="736" y="354" class="small">CDO (7), Data Service (3), Climate Indices (3)</text>
+
+  <!-- Connectors Tier 2 -> Tier 3 -->
+  <line x1="194" y1="364" x2="194" y2="392" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="540" y1="364" x2="540" y2="392" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="886" y1="364" x2="886" y2="392" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- Tier 3: Core Foundation -->
+  <rect x="30" y="396" width="1020" height="72" rx="10" fill="#0b1220" stroke="#334155" stroke-width="1.5"/>
+  <text x="540" y="420" text-anchor="middle" class="layerTitle">ncei_core — Shared Foundation (Zero External JSON Exposure)</text>
+  <text x="540" y="440" text-anchor="middle" class="body">Error &amp; Result&lt;T&gt;   •   DateRange (YYYY-MM-DD, leap-safe chunking)   •   DelimitedParser (UTF-8 BOM, CRLF, RFC 4180)</text>
+  <text x="540" y="457" text-anchor="middle" class="small">LruCache (TTL, thread-safe)   •   RFC 3986 + CSV-preserving URL encoder   •   Strict finite std::from_chars numeric parsing</text>
+</svg>

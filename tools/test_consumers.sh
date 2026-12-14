@@ -19,7 +19,7 @@ cmake -S "$source_dir" -B "$scratch_dir/sdk" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="$scratch_dir/prefix" "$@"
 cmake --build "$scratch_dir/sdk" --target ncei_cdo ncei_data --parallel 4
 cmake --install "$scratch_dir/sdk"
-for dependency in glaze gtest gmock; do
+for dependency in glaze gtest gmock benchmark; do
     if [ -e "$scratch_dir/prefix/include/$dependency" ]; then
         echo "SDK install leaked $dependency headers" >&2
         exit 1
