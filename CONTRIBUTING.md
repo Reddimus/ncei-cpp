@@ -1,34 +1,133 @@
 # Contributing
 
-Clone the repository, install CMake 3.31+, a C++23 compiler, libcurl 7.85+
-with thread-safe initialization, Python 3, and clang-format. Glaze and
-GoogleTest are fetched by CMake. See README for compiler versions.
+Thank you for contributing to **ncei-cpp**.
+
+## Prerequisites
+
+- CMake 3.31+ and Ninja (recommended) or Make
+- C++23 compiler (GCC 13+, Clang 17+, AppleClang 16+, or MSVC 19.38+)
+- libcurl 7.85+ with thread-safe initialization
+- Python 3, `clang-format` (LLVM 18+), and `doxygen` (for API docs)
+- Optional: LLVM Clang 18+ (`clang-tidy`, `libFuzzer`) and Node/npx (`markdownlint-cli2`)
+
+Glaze v9.1.0, GoogleTest v1.18.0, and opt-in Google Benchmark v1.10.0 are fetched by CMake using pinned release archives and SHA-256 hashes.
+
+## Day-to-Day Verification Loop
 
 ```sh
-make build
-make test
+make format
 make lint
+make test CMAKE_ARGS="-DNCEI_WARNINGS_AS_ERRORS=ON"
 make consumers
+make docs
+python3 tools/test_install_hooks.py
+npx --yes markdownlint-cli2 "**/*.md"
 ```
 
-Use `make debug` for a separate Debug build. For sanitizers, configure with
-`-DNCEI_ENABLE_SANITIZERS=ON`; Debug alone does not enable them.
-`make format` updates formatting. `make install-hooks` installs a lint-only
-hook and preserves custom hooks.
+- `make format` formats `src/`, `include/`, `tests/`, `examples/`, and `benchmarks/`.
+- `make lint` checks formatting (respecting `CLANG_FORMAT=...`) and runs `tools/cpp_auto_audit.py`.
+- `make consumers` installs the SDK into a scratch prefix, verifies no private dependency headers (`glaze`, `gtest`, `gmock`, `benchmark`) leak, compiles every C++ snippet from `README.md`, and tests both installed `find_package(ncei)` and `FetchContent` consumers.
+- `make install-hooks` installs a lint-only Git `pre-commit` hook while preserving custom hooks (verified by `python3 tools/test_install_hooks.py`).
 
-Use C++23, tabs, 100 columns, and explicit local types. Iterators,
-structured bindings, and lambda closures may use auto. Use the shared JSON
-read options and add regression coverage for behavioral changes. Expected
-request/parse errors use Result; date utilities validate and throw. Ordinary
-allocation failures may throw.
+## Sanitizers, Static Analysis & Benchmarks
 
-Keep comments and docs concise. Describe the observable change and tests in
-PRs. Update CHANGELOG.md for user-visible changes. All CI checks must pass
-before merge. Security reports follow SECURITY.md.
+### AddressSanitizer + UndefinedBehaviorSanitizer (Non-Recoverable)
 
-For releases, merge the version and changelog update through a PR. Tag the
-verified main commit with a signed vX.Y.Z tag and push it; the release
-workflow publishes matching changelog notes. Use a minor version for API or
-build-requirement changes and a patch version for compatible fixes.
+```sh
+cmake -S . -B build-asan -G Ninja \
+  -DCMAKE_BUILD_TYPE=Debug \
+  -DNCEI_ENABLE_SANITIZERS=ON \
+  -DNCEI_ENABLE_LTO=OFF \
+  -DNCEI_WARNINGS_AS_ERRORS=ON
+cmake --build build-asan -j
+ASAN_OPTIONS=detect_leaks=1:strict_string_checks=1:abort_on_error=1 \
+UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+  ctest --test-dir build-asan --output-on-failure
+```
 
-Contributions are licensed under MIT.
+### ThreadSanitizer
+
+```sh
+cmake -S . -B build-tsan -G Ninja \
+  -DCMAKE_BUILD_TYPE=Debug \
+  -DNCEI_ENABLE_THREAD_SANITIZER=ON \
+  -DNCEI_ENABLE_LTO=OFF \
+  -DNCEI_WARNINGS_AS_ERRORS=ON
+cmake --build build-tsan -j
+TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 \
+  ctest --test-dir build-tsan --output-on-failure
+```
+
+### `clang-tidy`
+
+```sh
+cmake -S . -B build-tidy -G Ninja \
+  -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_CXX_COMPILER=clang++-18 \
+  -DCMAKE_CXX_FLAGS="-stdlib=libc++" \
+  -DCMAKE_EXE_LINKER_FLAGS="-stdlib=libc++" \
+  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+  -DNCEI_BUILD_TESTS=OFF -DNCEI_BUILD_EXAMPLES=OFF -DNCEI_ENABLE_LTO=OFF
+find src -name '*.cpp' | sort | xargs clang-tidy-18 -p build-tidy --quiet
+```
+
+### Google Benchmark Suite
+
+```sh
+cmake -S . -B build-bench -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DNCEI_BUILD_BENCHMARKS=ON \
+  -DNCEI_WARNINGS_AS_ERRORS=ON
+cmake --build build-bench -j
+./build-bench/benchmarks/ncei_benchmarks --benchmark_dry_run=true
+```
+
+Global `operator new` / `operator delete` allocation counters live in `benchmarks/alloc_counter.{hpp,cpp}` as a separate translation unit to stay warning-clean on GCC 15 (`-Werror=mismatched-new-delete`).
+
+## Fuzzing with LLVM Clang (`libFuzzer`)
+
+`NCEI_BUILD_FUZZERS` requires LLVM Clang (AppleClang, GCC, and MSVC are rejected) and disables install targets so instrumented libraries are never installed.
+
+Always copy the committed seed corpus into a temporary scratch directory before exploratory runs so new inputs do not dirty `tests/fuzz/corpus/`:
+
+```sh
+cmake -S . -B build-fuzz -G Ninja \
+  -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_CXX_COMPILER=clang++ \
+  -DNCEI_BUILD_FUZZERS=ON \
+  -DNCEI_BUILD_TESTS=OFF \
+  -DNCEI_BUILD_EXAMPLES=OFF \
+  -DNCEI_ENABLE_LTO=OFF \
+  -DNCEI_WARNINGS_AS_ERRORS=ON
+cmake --build build-fuzz -j
+
+# Deterministic replay of committed seeds (zero mutations)
+for target in fuzz_cdo_json fuzz_data_service fuzz_monitoring fuzz_date_url; do
+  ./build-fuzz/tests/fuzz/$target -runs=0 tests/fuzz/corpus/$target/*
+done
+
+# Exploratory fuzzing inside a scratch corpus directory
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+for target in fuzz_cdo_json fuzz_data_service fuzz_monitoring fuzz_date_url; do
+  mkdir -p "$scratch/$target"
+  cp tests/fuzz/corpus/$target/* "$scratch/$target/"
+  ./build-fuzz/tests/fuzz/$target "$scratch/$target" -runs=2000
+done
+```
+
+On macOS, pass `-DCMAKE_CXX_COMPILER=$(brew --prefix llvm)/bin/clang++` (Homebrew LLVM Clang) and ensure `SDKROOT=$(xcrun --show-sdk-path)`.
+
+## Coding Conventions
+
+- C++23, namespace `ncei`, tabs (4-width), 100-column limit.
+- Use explicit local types everywhere except iterators, structured bindings, and lambda closures (`tools/cpp_auto_audit.py`).
+- Keep Glaze private (`src/json.hpp`, bounded reads with `null_terminated = false`, `skip_null_members_on_read = true`, `validate_trailing_whitespace = true`).
+- Encode opaque URL components via `src/url.hpp` while preserving literal `,` separators in comma-delimited parameters (`encode_csv` / `encode_csv_string`).
+- Return expected request, HTTP, and parse failures via `Result<T>`; date helpers validate `YYYY-MM-DD` and throw (`get_data_all` converts date errors into `Result` failures).
+- Avoid duplicating multi-line blocks across `src/` and `include/`; factor shared helpers cleanly.
+- Update `CHANGELOG.md` for user-visible changes and add regression tests for bug fixes.
+
+## Releasing
+
+See [RELEASING.md](RELEASING.md) for the release checklist and tag workflow. Contributions are licensed under the MIT License.

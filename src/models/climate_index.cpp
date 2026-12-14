@@ -7,62 +7,62 @@
 
 #include <algorithm>
 #include <cctype>
-#include <charconv>
 #include <cmath>
 #include <glaze/glaze.hpp>
 #include <glaze/json/generic.hpp>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
+#include "../parse_detail.hpp"
 #include "common_glaze_detail.hpp"
 
 namespace ncei {
 
 namespace {
 
-std::string trim(std::string_view s) {
-	std::size_t a = s.find_first_not_of(" \t\r\n");
-	if (a == std::string_view::npos) {
-		return {};
-	}
-	std::size_t b = s.find_last_not_of(" \t\r\n");
-	return std::string(s.substr(a, b - a + 1));
-}
-
-// Tolerant double parse: handles GISTEMP's leading-dot form ("-.19"),
-// missing markers ("***", "", "-9999", "-99.99"). Returns false if not a
-// usable value.
-bool parse_value(std::string_view raw, double& out) {
-	const std::string t = trim(raw);
+bool parse_climate_value(std::string_view raw, double& out) noexcept {
+	const std::string_view t = detail::trim_view(raw);
 	if (t.empty() || t == "***" || t == "-9999" || t == "-99.99" || t == "NA") {
 		return false;
 	}
-	std::string_view number = t;
-	if (number.starts_with('+')) {
-		number.remove_prefix(1);
-		if (number.empty() || number.starts_with('+') || number.starts_with('-')) {
-			return false;
-		}
-	}
-	double v = 0;
-	const std::from_chars_result result =
-		std::from_chars(number.data(), number.data() + number.size(), v);
-	if (result.ec != std::errc{} || result.ptr != number.data() + number.size() ||
-		!std::isfinite(v)) {
-		return false;
-	}
-	out = v;
-	return true;
+	return detail::parse_finite_double(t, out);
 }
 
-int header_index(const std::vector<std::string>& header, std::string_view name) {
+bool parse_json_climate_scalar(const glz::generic& node, double& out) {
+	if (node.is_string()) {
+		return parse_climate_value(node.get<std::string>(), out);
+	}
+	if (node.is_number()) {
+		const double v = node.get<double>();
+		if (!std::isfinite(v)) {
+			return false;
+		}
+		out = v;
+		return true;
+	}
+	return false;
+}
+
+int header_index(const std::vector<std::string>& header, std::string_view name) noexcept {
 	for (std::size_t i = 0; i < header.size(); ++i) {
-		if (trim(header[i]) == name) {
+		if (detail::trim_view(header[i]) == name) {
 			return static_cast<int>(i);
 		}
 	}
 	return -1;
+}
+
+void append_padded_part(std::string& period, std::string_view raw) {
+	const std::string_view part = detail::trim_view(raw);
+	if (part.size() == 1) {
+		period += "-0";
+		period += part;
+	} else if (!part.empty()) {
+		period += '-';
+		period += part;
+	}
 }
 
 } // namespace
@@ -76,48 +76,30 @@ Result<void> deserialize_cag_series(std::string_view body, CagSeries& out) {
 	}
 	const glz::generic::object_t& o = root.get_object();
 
-	glz::generic::object_t::const_iterator dit = o.find("description");
+	const glz::generic::object_t::const_iterator dit = o.find("description");
 	if (dit != o.end() && dit->second.is_object()) {
 		parsed.title = detail::get_string(dit->second, "title");
 		parsed.units = detail::get_string(dit->second, "units");
 		parsed.base_period = detail::get_string(dit->second, "base_period");
 	}
 
-	glz::generic::object_t::const_iterator data = o.find("data");
+	const glz::generic::object_t::const_iterator data = o.find("data");
 	if (data == o.end() || !data->second.is_object()) {
 		return std::unexpected(Error::parse("CAG: no data object"));
 	}
-	for (const std::pair<const std::string, glz::generic>& kv : data->second.get_object()) {
+	for (const auto& [period, node] : data->second.get_object()) {
 		double v = 0.0;
-		bool ok = false;
-		if (kv.second.is_string()) {
-			// Legacy form: bare string like "-0.19" or "+1.29".
-			ok = parse_value(kv.second.get<std::string>(), v);
-		} else if (kv.second.is_number()) {
-			// Legacy form: bare numeric.
-			v = kv.second.get<double>();
-			ok = std::isfinite(v);
-		} else if (kv.second.is_object()) {
-			// Current NCEI CAG form (observed 2026-05-19): each year's
-			// value is an object with a "departure" key, e.g.
-			//   "1851": {"departure": -0.12}
-			// where "departure" can be either a string or a number.
-			// Tolerate both forms here so a future NCEI flip back to
-			// bare values doesn't re-break us. Any other inner keys
-			// (e.g. a future "uncertainty" / "rank") are ignored.
-			const glz::generic::object_t& inner = kv.second.get_object();
+		bool ok = parse_json_climate_scalar(node, v);
+		if (!ok && node.is_object()) {
+			// Current NCEI CAG envelope wraps each year's value under "departure".
+			const glz::generic::object_t& inner = node.get_object();
 			const glz::generic::object_t::const_iterator dep = inner.find("departure");
 			if (dep != inner.end()) {
-				if (dep->second.is_string()) {
-					ok = parse_value(dep->second.get<std::string>(), v);
-				} else if (dep->second.is_number()) {
-					v = dep->second.get<double>();
-					ok = std::isfinite(v);
-				}
+				ok = parse_json_climate_scalar(dep->second, v);
 			}
 		}
 		if (ok) {
-			parsed.data.push_back(ClimatePoint{kv.first, v});
+			parsed.data.push_back(ClimatePoint{.period = period, .value = v});
 		}
 	}
 	if (parsed.data.empty()) {
@@ -152,13 +134,13 @@ Result<void> deserialize_gistemp_csv(std::string_view body, GistempSeries& out) 
 		if (row.size() <= static_cast<std::size_t>(std::max(year_col, jd_col))) {
 			continue;
 		}
-		const std::string yr = trim(row[static_cast<std::size_t>(year_col)]);
+		const std::string_view yr = detail::trim_view(row[static_cast<std::size_t>(year_col)]);
 		if (yr.empty() || !std::isdigit(static_cast<unsigned char>(yr[0]))) {
 			continue; // repeated header / banner rows
 		}
 		double v = 0.0;
-		if (parse_value(row[static_cast<std::size_t>(jd_col)], v)) {
-			parsed.annual.push_back(ClimatePoint{yr, v});
+		if (parse_climate_value(row[static_cast<std::size_t>(jd_col)], v)) {
+			parsed.annual.push_back(ClimatePoint{.period = std::string(yr), .value = v});
 		}
 	}
 	if (parsed.annual.empty()) {
@@ -192,31 +174,21 @@ Result<void> deserialize_nsidc_sea_ice_csv(std::string_view body, bool monthly, 
 			continue;
 		}
 		double extent = 0.0;
-		if (!parse_value(row[static_cast<std::size_t>(ext)], extent) || extent <= 0.0) {
+		if (!parse_climate_value(row[static_cast<std::size_t>(ext)], extent) || extent <= 0.0) {
 			continue;
 		}
-		const std::string y = trim(row[static_cast<std::size_t>(yi)]);
+		const std::string_view y = detail::trim_view(row[static_cast<std::size_t>(yi)]);
 		if (y.empty()) {
 			continue;
 		}
-		std::string period = y;
-		if (mi >= 0 && static_cast<int>(row.size()) > mi) {
-			const std::string m = trim(row[static_cast<std::size_t>(mi)]);
-			if (m.size() == 1) {
-				period += "-0" + m;
-			} else if (!m.empty()) {
-				period += "-" + m;
-			}
+		std::string period(y);
+		if (mi >= 0 && std::cmp_greater(row.size(), mi)) {
+			append_padded_part(period, row[static_cast<std::size_t>(mi)]);
 		}
-		if (!monthly && di >= 0 && static_cast<int>(row.size()) > di) {
-			const std::string d = trim(row[static_cast<std::size_t>(di)]);
-			if (d.size() == 1) {
-				period += "-0" + d;
-			} else if (!d.empty()) {
-				period += "-" + d;
-			}
+		if (!monthly && di >= 0 && std::cmp_greater(row.size(), di)) {
+			append_padded_part(period, row[static_cast<std::size_t>(di)]);
 		}
-		parsed.extent.push_back(ClimatePoint{period, extent});
+		parsed.extent.push_back(ClimatePoint{.period = std::move(period), .value = extent});
 	}
 	if (parsed.extent.empty()) {
 		return std::unexpected(Error::parse("NSIDC: no usable extent rows"));

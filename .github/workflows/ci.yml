@@ -6,62 +6,174 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build-linux:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
-
-      # FetchContent clones glaze/googletest anonymously; GitHub
-      # rate-limits anonymous clones under load (intermittent 403).
-      # Rewriting to the workflow token makes the clone authenticated
-      # (much higher limit) and removes the recurring flake.
-      - name: Authenticate git for FetchContent
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          git config --global url."https://x-access-token:${GH_TOKEN}@github.com/".insteadOf "https://github.com/"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake pkg-config clang-format \
+            build-essential cmake ninja-build pkg-config clang-format \
             libcurl4-openssl-dev
 
-      - name: Build
-        run: make build
+      - name: Build and test
+        run: make test CMAKE_ARGS="-DNCEI_WARNINGS_AS_ERRORS=ON -DNCEI_BUILD_BENCHMARKS=ON"
 
-      - name: Test
-        run: make test
+      - name: Benchmark dry-run
+        run: ./build/benchmarks/ncei_benchmarks --benchmark_dry_run=true
 
       - name: Consumer builds
         run: make consumers
 
+      - name: Hook installer test
+        run: python3 tools/test_install_hooks.py
+
       - name: Lint
         run: make lint
+
+  build-linux-sanitizers:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config libcurl4-openssl-dev
+
+      - name: Build and test (ASan + UBSan)
+        env:
+          ASAN_OPTIONS: detect_leaks=1:strict_string_checks=1:detect_stack_use_after_return=1:check_initialization_order=1:strict_init_order=1:abort_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          cmake -S . -B build-asan -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DNCEI_ENABLE_SANITIZERS=ON \
+            -DNCEI_ENABLE_LTO=OFF \
+            -DNCEI_WARNINGS_AS_ERRORS=ON
+          cmake --build build-asan -j
+          ctest --test-dir build-asan --output-on-failure
+
+  build-linux-tsan:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config libcurl4-openssl-dev
+
+      - name: Build and test (TSan)
+        env:
+          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+        run: |
+          cmake -S . -B build-tsan -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DNCEI_ENABLE_THREAD_SANITIZER=ON \
+            -DNCEI_ENABLE_LTO=OFF \
+            -DNCEI_WARNINGS_AS_ERRORS=ON
+          cmake --build build-tsan -j
+          ctest --test-dir build-tsan --output-on-failure
+
+  build-linux-clang19:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-19 libclang-rt-19-dev cmake ninja-build pkg-config libcurl4-openssl-dev
+
+      - name: Build libFuzzer targets
+        run: |
+          cmake -S . -B build-fuzz -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_COMPILER=clang++-19 \
+            -DNCEI_BUILD_FUZZERS=ON \
+            -DNCEI_BUILD_TESTS=OFF \
+            -DNCEI_BUILD_EXAMPLES=OFF \
+            -DNCEI_ENABLE_LTO=OFF \
+            -DNCEI_WARNINGS_AS_ERRORS=ON
+          cmake --build build-fuzz -j
+
+      - name: Replay committed fuzz corpus
+        env:
+          ASAN_OPTIONS: detect_leaks=1:strict_string_checks=1:abort_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          ./build-fuzz/tests/fuzz/fuzz_cdo_json -runs=0 tests/fuzz/corpus/fuzz_cdo_json/*
+          ./build-fuzz/tests/fuzz/fuzz_data_service -runs=0 tests/fuzz/corpus/fuzz_data_service/*
+          ./build-fuzz/tests/fuzz/fuzz_monitoring -runs=0 tests/fuzz/corpus/fuzz_monitoring/*
+          ./build-fuzz/tests/fuzz/fuzz_date_url -runs=0 tests/fuzz/corpus/fuzz_date_url/*
+
+  clang-tidy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-18 clang-tidy-18 libc++-18-dev libc++abi-18-dev \
+            cmake ninja-build pkg-config libcurl4-openssl-dev
+
+      - name: Configure with Clang 18 + libc++
+        run: |
+          cmake -S . -B build-tidy -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DCMAKE_CXX_FLAGS="-stdlib=libc++" \
+            -DCMAKE_EXE_LINKER_FLAGS="-stdlib=libc++" \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DNCEI_BUILD_TESTS=OFF \
+            -DNCEI_BUILD_EXAMPLES=OFF \
+            -DNCEI_ENABLE_LTO=OFF
+
+      - name: Run clang-tidy
+        run: |
+          find src -name '*.cpp' | sort | xargs clang-tidy-18 -p build-tidy --warnings-as-errors='*' --quiet
+
+  build-linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config libcurl4-openssl-dev
+
+      - name: Build and test
+        run: make test CMAKE_ARGS="-DNCEI_WARNINGS_AS_ERRORS=ON"
 
   build-macos:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v6
-
-      - name: Authenticate git for FetchContent
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          git config --global url."https://x-access-token:${GH_TOKEN}@github.com/".insteadOf "https://github.com/"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install dependencies
         run: |
           brew install pkg-config curl clang-format
           echo "CMAKE_PREFIX_PATH=$(brew --prefix curl)" >> "$GITHUB_ENV"
 
-      - name: Build
-        run: make build
+      - name: Build and test
+        run: make test CMAKE_ARGS="-DNCEI_WARNINGS_AS_ERRORS=ON -DNCEI_BUILD_BENCHMARKS=ON"
 
-      - name: Test
-        run: make test
+      - name: Benchmark dry-run
+        run: ./build/benchmarks/ncei_benchmarks --benchmark_dry_run=true
 
       - name: Consumer builds
         run: make consumers
@@ -72,29 +184,30 @@ jobs:
   build-windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - name: Authenticate git for FetchContent
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          git config --global url."https://x-access-token:$env:GH_TOKEN@github.com/".insteadOf "https://github.com/"
-
-      - name: Install dependencies (vcpkg)
+      - name: Checkout vcpkg baseline and bootstrap
         shell: pwsh
         run: |
-          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install `
-            openssl:x64-windows curl:x64-windows
+          $manifest = Get-Content -Raw -Path vcpkg.json | ConvertFrom-Json
+          $baseline = $manifest.'builtin-baseline'
+          $vcpkgDir = Join-Path $env:RUNNER_TEMP "vcpkg"
+          git init $vcpkgDir
+          git -C $vcpkgDir remote add origin https://github.com/microsoft/vcpkg.git
+          git -C $vcpkgDir fetch --depth 1 origin $baseline
+          git -C $vcpkgDir checkout FETCH_HEAD
+          & (Join-Path $vcpkgDir "bootstrap-vcpkg.bat") -disableMetrics
+          "VCPKG_ROOT=$vcpkgDir" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "CMAKE_TOOLCHAIN_FILE=$vcpkgDir/scripts/buildsystems/vcpkg.cmake" | Out-File -FilePath $env:GITHUB_ENV -Append
           "VCPKG_TARGET_TRIPLET=x64-windows" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "CMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Build
         shell: pwsh
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release `
             "-DCMAKE_TOOLCHAIN_FILE=$env:CMAKE_TOOLCHAIN_FILE" `
-            "-DVCPKG_TARGET_TRIPLET=$env:VCPKG_TARGET_TRIPLET"
+            "-DVCPKG_TARGET_TRIPLET=$env:VCPKG_TARGET_TRIPLET" `
+            -DNCEI_WARNINGS_AS_ERRORS=ON
           cmake --build build --config Release -j
 
       - name: Test
@@ -104,5 +217,5 @@ jobs:
   markdown-lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: DavidAnson/markdownlint-cli2-action@v23
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: DavidAnson/markdownlint-cli2-action@ded1f9488f68a970bc66ea5619e13e9b52e601cd # v23

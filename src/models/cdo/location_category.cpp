@@ -3,16 +3,9 @@
 
 #include "ncei/models/cdo/location_category.hpp"
 
-#include "ncei/error.hpp"
 #include "ncei/models/common.hpp"
-#include "ncei/pagination.hpp"
-
-#include <glaze/glaze.hpp>
-#include <string_view>
 
 #include "../pagination_detail.hpp"
-
-namespace ncei {} // namespace ncei
 
 template <>
 struct glz::meta<ncei::LocationCategory> {
@@ -24,13 +17,7 @@ struct glz::meta<ncei::LocationCategory> {
 namespace ncei {
 
 Result<void> deserialize_location_category(std::string_view body, LocationCategory& out) {
-	LocationCategory parsed{};
-	glz::error_ctx ec = glz::read<detail::kReadOpts>(parsed, body);
-	if (ec) {
-		return std::unexpected(Error::parse(glz::format_error(ec, body)));
-	}
-	out = std::move(parsed);
-	return {};
+	return detail::deserialize_glaze(body, out);
 }
 
 template <>

@@ -5,7 +5,7 @@ if(NCEI_SOURCE_DIR)
     include(FetchContent)
     FetchContent_Declare(ncei_cpp SOURCE_DIR "${NCEI_SOURCE_DIR}")
     FetchContent_MakeAvailable(ncei_cpp)
-    if(NCEI_BUILD_TESTS OR NCEI_BUILD_EXAMPLES OR NCEI_ENABLE_LTO)
+    if(NCEI_BUILD_TESTS OR NCEI_BUILD_EXAMPLES OR NCEI_ENABLE_LTO OR NCEI_BUILD_BENCHMARKS OR NCEI_BUILD_FUZZERS)
         message(FATAL_ERROR "SDK subproject defaults must be off")
     endif()
     get_directory_property(sdk_release_flags DIRECTORY "${NCEI_SOURCE_DIR}"

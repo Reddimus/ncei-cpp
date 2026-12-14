@@ -8,28 +8,39 @@
 #include "ncei/models/common.hpp"
 
 #include <algorithm>
-#include <charconv>
-#include <cmath>
-#include <exception>
+#include <array>
+#include <format>
 #include <glaze/glaze.hpp>
 #include <glaze/json/generic.hpp>
-#include <set>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 
+#include "../../parse_detail.hpp"
 #include "../common_glaze_detail.hpp"
 
 namespace ncei {
 
 namespace {
 
-const std::set<std::string, std::less<>> kKnownFields = {"DATE",	 "STATION",	  "NAME",
-														 "LATITUDE", "LONGITUDE", "ELEVATION"};
+constexpr std::array<std::string_view, 6> kKnownFields = {
+	"DATE", "STATION", "NAME", "LATITUDE", "LONGITUDE", "ELEVATION",
+};
+
+bool is_known_field(std::string_view key) noexcept {
+	return std::ranges::any_of(kKnownFields,
+							   [key](std::string_view field) noexcept { return field == key; });
+}
+
+double parse_coord(std::string_view val) noexcept {
+	double parsed = 0.0;
+	return detail::parse_finite_double(val, parsed) ? parsed : 0.0;
+}
 
 void populate_from_row(DataPoint& dp, const std::vector<std::string>& headers,
 					   const std::vector<std::string>& values) {
-	std::size_t count = std::min(headers.size(), values.size());
+	const std::size_t count = std::min(headers.size(), values.size());
 	for (std::size_t i = 0; i < count; ++i) {
 		const std::string& col = headers[i];
 		const std::string& val = values[i];
@@ -40,23 +51,11 @@ void populate_from_row(DataPoint& dp, const std::vector<std::string>& headers,
 		} else if (col == "NAME") {
 			dp.name = val;
 		} else if (col == "LATITUDE") {
-			try {
-				dp.latitude = std::stod(val);
-			} catch (const std::exception&) {
-				dp.latitude = 0.0;
-			}
+			dp.latitude = parse_coord(val);
 		} else if (col == "LONGITUDE") {
-			try {
-				dp.longitude = std::stod(val);
-			} catch (const std::exception&) {
-				dp.longitude = 0.0;
-			}
+			dp.longitude = parse_coord(val);
 		} else if (col == "ELEVATION") {
-			try {
-				dp.elevation = std::stod(val);
-			} catch (const std::exception&) {
-				dp.elevation = 0.0;
-			}
+			dp.elevation = parse_coord(val);
 		} else {
 			dp.attributes.emplace_back(col, val);
 		}
@@ -65,15 +64,14 @@ void populate_from_row(DataPoint& dp, const std::vector<std::string>& headers,
 
 DataPointCollection parse_delimited(std::string_view text, DelimitedParser::Delimiter delim) {
 	DataPointCollection collection;
-	DelimitedParser parser(delim);
-	std::vector<std::vector<std::string>> rows = parser.parse(text);
+	const DelimitedParser parser(delim);
+	const std::vector<std::vector<std::string>> rows = parser.parse(text);
 
 	if (rows.empty()) {
 		return collection;
 	}
 
 	collection.columns = rows[0];
-
 	collection.records.reserve(rows.size() - 1);
 	for (std::size_t i = 1; i < rows.size(); ++i) {
 		DataPoint dp;
@@ -83,15 +81,6 @@ DataPointCollection parse_delimited(std::string_view text, DelimitedParser::Deli
 
 	return collection;
 }
-
-// ===== Glaze AST walkers =====
-//
-// TODO(glaze): DataPoint has DYNAMIC KEYS (user-requested data types like
-// TMAX / TMIN / PRCP / SNOW are tacked on as siblings to the known
-// DATE/STATION/... fields), so we cannot pre-declare a glz::meta. We parse
-// the response into a glz::generic AST once and walk it. The same applies
-// to DataPointCollection because the per-record shape varies between
-// queries.
 
 void populate_data_point_from_object(const glz::generic& root, DataPoint& dp) {
 	if (!root.is_object()) {
@@ -106,20 +95,18 @@ void populate_data_point_from_object(const glz::generic& root, DataPoint& dp) {
 
 	dp.attributes.clear();
 	for (const auto& [key, val] : root.get_object()) {
-		if (kKnownFields.find(key) != kKnownFields.end()) {
+		if (is_known_field(key)) {
 			continue;
 		}
 		std::string value;
 		if (val.is_string()) {
 			value = val.get<std::string>();
 		} else if (val.is_number()) {
-			value = std::to_string(val.get<double>());
+			value = std::format("{}", val.get<double>());
 		} else if (val.is_null()) {
 			value.clear();
 		} else {
-			// Re-serialize anything else (booleans, arrays, nested objects)
-			// to preserve information without forcing a typed schema.
-			glz::error_ctx ec = glz::write_json(val, value);
+			const glz::error_ctx ec = glz::write_json(val, value);
 			if (ec) {
 				value.clear();
 			}
@@ -128,12 +115,15 @@ void populate_data_point_from_object(const glz::generic& root, DataPoint& dp) {
 	}
 }
 
-void collect_columns(const glz::generic& obj, std::vector<std::string>& columns) {
+void collect_columns(const glz::generic& obj, std::vector<std::string>& columns,
+					 std::unordered_set<std::string>& seen) {
 	if (!obj.is_object()) {
 		return;
 	}
 	for (const auto& [key, _] : obj.get_object()) {
-		columns.push_back(key);
+		if (seen.insert(key).second) {
+			columns.push_back(key);
+		}
 	}
 }
 
@@ -149,39 +139,20 @@ std::optional<std::string> DataPoint::get(std::string_view key) const {
 }
 
 std::optional<double> DataPoint::get_double(std::string_view key) const {
-	std::optional<std::string> val = get(key);
+	const std::optional<std::string> val = get(key);
 	if (!val) {
 		return std::nullopt;
 	}
-	try {
-		double number = 0;
-		std::string_view text = *val;
-		const std::size_t begin = text.find_first_not_of(" \t\r\n");
-		if (begin == std::string_view::npos) {
-			return std::nullopt;
-		}
-		text = text.substr(begin, text.find_last_not_of(" \t\r\n") - begin + 1);
-		if (text.starts_with('+')) {
-			text.remove_prefix(1);
-			if (text.empty() || text.starts_with('+') || text.starts_with('-')) {
-				return std::nullopt;
-			}
-		}
-		const std::from_chars_result parsed =
-			std::from_chars(text.data(), text.data() + text.size(), number);
-		if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() ||
-			!std::isfinite(number)) {
-			return std::nullopt;
-		}
-		return number;
-	} catch (const std::exception&) {
+	double number = 0.0;
+	if (!detail::parse_finite_double(*val, number)) {
 		return std::nullopt;
 	}
+	return number;
 }
 
 Result<void> deserialize_data_point_collection(std::string_view body, DataPointCollection& out) {
 	glz::generic root{};
-	glz::error_ctx ec = glz::read<detail::kReadOpts>(root, body);
+	const glz::error_ctx ec = glz::read<detail::kReadOpts>(root, body);
 	if (ec) {
 		return std::unexpected(Error::parse(glz::format_error(ec, body)));
 	}
@@ -189,26 +160,30 @@ Result<void> deserialize_data_point_collection(std::string_view body, DataPointC
 	if (!root.is_array() && !root.is_object()) {
 		return std::unexpected(Error::parse("Expected a JSON object or array"));
 	}
-	out = {};
+
+	DataPointCollection parsed{};
+	std::unordered_set<std::string> seen_columns;
 
 	if (root.is_array()) {
 		const glz::generic::array_t& arr = root.get_array();
-		if (!arr.empty()) {
-			collect_columns(arr.front(), out.columns);
-		}
-		out.records.reserve(arr.size());
+		parsed.records.reserve(arr.size());
 		for (const glz::generic& item : arr) {
+			if (!item.is_object()) {
+				return std::unexpected(Error::parse("Expected JSON objects in data array"));
+			}
+			collect_columns(item, parsed.columns, seen_columns);
 			DataPoint dp;
 			populate_data_point_from_object(item, dp);
-			out.records.push_back(std::move(dp));
+			parsed.records.push_back(std::move(dp));
 		}
-	} else if (root.is_object()) {
-		collect_columns(root, out.columns);
+	} else {
+		collect_columns(root, parsed.columns, seen_columns);
 		DataPoint dp;
 		populate_data_point_from_object(root, dp);
-		out.records.push_back(std::move(dp));
+		parsed.records.push_back(std::move(dp));
 	}
 
+	out = std::move(parsed);
 	return {};
 }
 

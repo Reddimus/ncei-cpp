@@ -54,6 +54,7 @@ public:
 
 	[[nodiscard]] Result<DataPointCollection> get_data(const DataRequestParams& params);
 	[[nodiscard]] Result<std::string> get_data_raw(const DataRequestParams& params);
+	[[nodiscard]] Result<std::vector<DataSearchResult>> search_data(const DataSearchParams& params);
 	[[nodiscard]] Result<DatasetMetadata> get_dataset_metadata(const std::string& dataset_id);
 
 	/// Transport access throws std::logic_error on a moved-from client.
@@ -65,6 +66,7 @@ private:
 	std::unique_ptr<Impl> impl_;
 	[[nodiscard]] Result<HttpResponse> do_get(std::string_view path);
 	[[nodiscard]] std::string build_data_query(const DataRequestParams& params);
+	[[nodiscard]] std::string build_search_query(const DataSearchParams& params);
 };
 
 } // namespace ncei

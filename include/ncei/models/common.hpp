@@ -54,6 +54,8 @@ namespace ncei {
 														DatasetMetadata& out);
 [[nodiscard]] Result<void> deserialize_data_search_result(std::string_view body,
 														  DataSearchResult& out);
+[[nodiscard]] Result<void> deserialize_data_search_results(std::string_view body,
+														   std::vector<DataSearchResult>& out);
 [[nodiscard]] Result<void> deserialize_dataset_search_result(std::string_view body,
 															 DatasetSearchResult& out);
 

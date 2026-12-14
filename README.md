@@ -1,49 +1,100 @@
 # ncei-cpp
 
 [![CI](https://github.com/Reddimus/ncei-cpp/actions/workflows/ci.yml/badge.svg)](https://github.com/Reddimus/ncei-cpp/actions/workflows/ci.yml)
+[![Docs](https://github.com/Reddimus/ncei-cpp/actions/workflows/docs.yml/badge.svg)](https://reddimus.github.io/ncei-cpp/)
 [![Release](https://img.shields.io/github/v/release/Reddimus/ncei-cpp)](https://github.com/Reddimus/ncei-cpp/releases)
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-blue.svg)](https://en.cppreference.com/w/cpp/23)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Sponsor](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/Reddimus)
 
-C++23 SDK for the [NCEI](https://www.ncei.noaa.gov/) (National Centers for Environmental Information) climate data APIs.
+C++23 SDK for [NOAA NCEI](https://www.ncei.noaa.gov/) (National Centers for Environmental Information) climate data APIs and global monitoring indices.
 
-Access decades of historical weather data — temperature, precipitation, wind, pressure, and more — from 100+ global datasets. Supports both the CDO Web Services v2 API and the newer Access Data Service API.
+Access decades of historical weather observations—temperature, precipitation, wind, snow, station metadata, and global anomaly series—with typed `std::expected<T, Error>` returns, private compile-time JSON parsing, RFC 4180 CSV/SSV decoding, and built-in rate-limit accounting.
+
+## Choosing the Right Client
+
+NCEI exposes distinct web APIs with different authentication and rate-limit rules. Pick the client that matches your workflow:
+
+| Client | Auth | Limits & Pagination | Best For |
+|--------|------|---------------------|----------|
+| `CDOClient` | Free token (`token` header) | 5 req/sec + 10,000 req/day (UTC), 1-year window auto-split, 1-based pagination | Discovering datasets/locations/stations and fetching normalized CDO v2 `DataRecord` streams |
+| `DataServiceClient` | **None (tokenless)** | Bulk query without CDO's daily token cap | Fast bulk CSV/JSON/SSV extracts (`daily-summaries`, `global-hourly`, etc.), station search, and dataset field metadata |
+| `MonitoringClient` | **None (tokenless)** | Static climate monitoring endpoints | Global temperature anomalies (NCEI Climate at a Glance, NASA GISTEMP v4) and Arctic sea-ice extent (NSIDC v4) |
+
+Request a free CDO API token at [ncdc.noaa.gov/cdo-web/token](https://www.ncei.noaa.gov/cdo-web/token) if you use `CDOClient`. `DataServiceClient` and `MonitoringClient` work out of the box with no credentials.
+
+## Visual Tour
+
+### Architecture & Dual Rate-Limit Pipeline
+
+![ncei-cpp architecture and dual rate-limit overview](docs/assets/architecture.svg)
+
+### Terminal Walkthrough
+
+![ncei-cpp offline test and benchmark walkthrough](docs/assets/demo.gif)
+
+<details>
+<summary>Static terminal capture preview</summary>
+
+![ncei-cpp static terminal capture](docs/assets/demo-preview.png)
+
+</details>
+
+### CDO Multi-Year Request & Rate-Limit Flow
+
+```mermaid
+sequenceDiagram
+    participant App
+    participant CDOClient
+    participant RateLimiter
+    participant Retry as with_retry
+    participant HttpClient
+    participant CDO as CDO API v2
+
+    App->>CDOClient: get_data_all(3-year range)
+    CDOClient->>CDOClient: validate limit/offset & split_date_range(365d)
+    loop Each 1-year chunk
+        loop Each 1-based page (offset 1, 1001, ...)
+            CDOClient->>Retry: execute attempt
+            Retry->>RateLimiter: check UTC daily cap & acquire burst token
+            alt Daily quota exhausted
+                RateLimiter-->>Retry: fail fast (QuotaExceeded)
+            else Token granted
+                RateLimiter-->>Retry: 1 burst + 1 daily token charged
+                Retry->>HttpClient: GET /data?... + token header
+                HttpClient->>CDO: HTTPS GET (redirects disabled)
+                CDO-->>HttpClient: 200 JSON or 429 + Retry-After
+                alt Transient 429 / 5xx
+                    Retry->>Retry: sleep min(Retry-After, max_delay)
+                end
+            end
+            CDOClient->>CDOClient: bounded Glaze v9.1.0 decode & progress check
+        end
+    end
+    CDOClient-->>App: Result<vector<DataRecord>>
+```
+
+### Access Data Service Tokenless Flow
+
+```mermaid
+sequenceDiagram
+    participant App
+    participant DS as DataServiceClient
+    participant HttpClient
+    participant ADS as Access Data Service
+
+    App->>DS: get_data(CSV / JSON / SSV) or search_data()
+    DS->>DS: validate dataset & encode query (literal CSV commas)
+    DS->>HttpClient: GET /data/v1 or /search/v1/data (no auth header)
+    HttpClient->>ADS: HTTPS GET (64 MiB body limit)
+    ADS-->>HttpClient: CSV / JSON / SSV payload
+    DS->>DS: DelimitedParser (BOM/CRLF) or Glaze v9.1.0 decode
+    DS-->>App: Result<DataPointCollection> or Result<vector<DataSearchResult>>
+```
 
 ## Quick Start
 
-### CDO API (requires free API token)
-
-```cpp
-#include "ncei/ncei.hpp"
-#include <iostream>
-
-int main() {
-    ncei::CDOClient::Config config;
-    config.token = "YOUR_CDO_TOKEN";  // from ncdc.noaa.gov/cdo-web/token
-    ncei::CDOClient client(std::move(config));
-
-    ncei::GetDataParams params;
-    params.dataset_id = "GHCND";
-    params.start_date = "2024-01-01";
-    params.end_date = "2024-01-07";
-    params.station_id = "GHCND:USW00013874";
-    params.data_type_ids = {{"TMAX", "TMIN"}};
-
-    ncei::Result<std::vector<ncei::DataRecord>> data = client.get_data_all(params);
-    if (!data) {
-        std::cerr << data.error().message << "\n";
-        return 1;
-    }
-
-    for (const auto& record : *data) {
-        std::cout << record.date << " " << record.datatype
-                  << " = " << record.value << "\n";
-    }
-}
-```
-
-### Access Data Service (no auth required)
+### Access Data Service (No Token Required)
 
 ```cpp
 #include "ncei/ncei.hpp"
@@ -67,197 +118,200 @@ int main() {
         return 1;
     }
 
-    for (const auto& point : data->records) {
+    for (const ncei::DataPoint& point : data->records) {
         std::optional<double> tmax = point.get_double("TMAX");
         if (tmax) {
             std::cout << point.date << " TMAX=" << *tmax << "\n";
         }
     }
+    return 0;
 }
 ```
 
-## Features
+### CDO Web Services v2 (Free API Token)
 
-- **Two API clients**: CDOClient (legacy, token auth) + DataServiceClient (newer, no auth)
-- **C++23** with `std::expected<T, Error>` for request and parse errors; allocation failures can throw
-- **Auto-pagination**: CDOClient fetches all pages transparently
-- **Auto-date-splitting**: Multi-year queries automatically split into 1-year chunks (CDO API limit)
-- **Multi-format parsing**: CSV, JSON, SSV parsed into typed `DataPointCollection`
-- **Rate limiting**: Token bucket (5 req/sec) + daily counter (10K/day) for CDO API
-- **Retry with backoff**: Configurable exponential backoff with jitter
-- **Null-safe JSON**: Custom helpers prevent crashes on null API values
-- **Offline regression tests** with fixture data
+```cpp
+#include "ncei/ncei.hpp"
+#include <iostream>
 
-## Building
+int main() {
+    ncei::CDOClient::Config config;
+    config.token = "YOUR_CDO_TOKEN"; // from ncei.noaa.gov/cdo-web/token
+    ncei::CDOClient client(std::move(config));
 
-### Requirements
+    ncei::GetDataParams params;
+    params.dataset_id = "GHCND";
+    params.start_date = "2024-01-01";
+    params.end_date = "2024-01-07";
+    params.station_id = "GHCND:USW00013874";
+    params.data_type_ids = {{"TMAX", "TMIN"}};
 
-- C++23 compiler (GCC 13+, Clang 16+)
-- CMake 3.31+
-- libcurl
+    ncei::Result<std::vector<ncei::DataRecord>> data = client.get_data_all(params);
+    if (!data) {
+        std::cerr << data.error().message << "\n";
+        return 1;
+    }
 
-### Build
+    for (const ncei::DataRecord& record : *data) {
+        std::cout << record.date << " " << record.datatype << " = " << record.value << "\n";
+    }
+    return 0;
+}
+```
+
+### Global Climate Monitoring Feeds (No Token Required)
+
+```cpp
+#include "ncei/ncei.hpp"
+#include <iostream>
+
+int main() {
+    ncei::MonitoringClient::Config config;
+    ncei::MonitoringClient client(std::move(config));
+
+    ncei::Result<ncei::CagSeries> series = client.get_cag_global_annual(2020, 2024);
+    if (!series) {
+        std::cerr << series.error().message << "\n";
+        return 1;
+    }
+
+    for (const ncei::ClimatePoint& pt : series->data) {
+        std::cout << pt.period << ": " << pt.value << " " << series->units << "\n";
+    }
+    return 0;
+}
+```
+
+## API Coverage
+
+### CDO Web Services v2 (`CDOClient`, Token Required)
+
+| Endpoint | Methods |
+|----------|---------|
+| Datasets | `get_datasets(params)`, `get_dataset(id)` |
+| Data Categories | `get_data_categories(params)`, `get_data_category(id)` |
+| Data Types | `get_data_types(params)`, `get_data_type(id)` |
+| Location Categories | `get_location_categories(params)`, `get_location_category(id)` |
+| Locations | `get_locations(params)`, `get_location(id)` |
+| Stations | `get_stations(params)`, `get_station(id)` |
+| Data | `get_data(params)`, `get_data_all(params)` |
+
+### Access Data Service (`DataServiceClient`, Tokenless)
+
+| Endpoint | Methods |
+|----------|---------|
+| Data (`data/v1`) | `get_data(params)`, `get_data_raw(params)` |
+| Search (`search/v1/data`) | `search_data(params)` |
+| Metadata (`support/v3`) | `get_dataset_metadata(dataset_id)` |
+
+### Climate Monitoring (`MonitoringClient`, Tokenless)
+
+| Feed | Method |
+|------|--------|
+| NCEI Climate at a Glance (Global Land + Ocean) | `get_cag_global_annual(start_year, end_year)` |
+| NASA GISTEMP v4 Annual Index | `get_gistemp_global()` |
+| NSIDC Sea Ice Index v4 (Monthly & Daily) | `get_nsidc_arctic_extent(monthly, month)` |
+
+## Operational Contracts & Scope Caveats
+
+- **Error model:** Request, HTTP, and parse failures return `ncei::Result<T>` (`std::expected<T, Error>`). Date helpers validate `YYYY-MM-DD` and throw `std::invalid_argument` / `std::out_of_range`; `CDOClient::get_data_all()` converts date exceptions into `ErrorCode::InvalidRequest`. Ordinary allocation failures may throw.
+- **Rate limits & HTTP 429:** `CDOClient` enforces both a 5 req/sec token bucket and a 10,000/day UTC counter (covering this limiter instance only). Every retry consumes both budgets. Exhausted daily quotas fail fast with `ErrorCode::QuotaExceeded` rather than blocking until UTC midnight. `with_retry` honors HTTP `Retry-After` headers (delta-seconds and IMF-fixdate, capped at `RetryPolicy::max_delay`) and skips retries on HTTP 429 daily-quota exhaustion.
+- **Bounds & security:** CDO request parameters validate `limit` in `[1, 1000]` and `offset >= 1` before consuming quota. `HttpClient` restricts protocols to `http,https`, caps decompressed response bodies at 64 MiB (`max_response_bytes = 0` disables the cap), and disables automatic redirects whenever extra request headers (such as the CDO `token` header) are present.
+- **CSV / JSON parsing:** `DelimitedParser` strips leading UTF-8 BOMs and handles LF, CRLF, bare CR, quoted newlines, and RFC 4180 escaped quotes. Glaze v9.1.0 is private to `ncei_core` / `ncei_models` and never appears in installed headers; reads validate complete bounded buffers without requiring NUL termination.
+- **NetCDF and PDF scope caveat:** `DataServiceClient::get_data()` intentionally rejects `ResponseFormat::PDF` and `ResponseFormat::NetCDF` upfront with `ErrorCode::InvalidRequest`. Raw PDF or NetCDF payloads can be downloaded verbatim through `DataServiceClient::get_data_raw()`, **no PDF or NetCDF decoder is included**, and `NCEI_ENABLE_NETCDF` is a reserved build option.
+- **Thread safety:** `CDOClient`, `DataServiceClient`, `MonitoringClient`, and `HttpClient` require external synchronization (one client per thread or an external mutex). `RateLimiter` and `LruCache` are thread-safe.
+
+## Building & Requirements
+
+### Compiler & Dependency Floors
+
+| Requirement | Minimum Version | Integration |
+|-------------|-----------------|-------------|
+| C++23 compiler | GCC 13+, Clang 17+ (Clang 18+ for `clang-tidy` / libFuzzer), AppleClang 16+, MSVC 19.38+ (VS 2022 17.8+) | Toolchain |
+| CMake | 3.31+ | Build system |
+| libcurl | 7.85+ (thread-safe `curl_global_init`) | `find_package(CURL 7.85 REQUIRED)` |
+| Glaze | v9.1.0 (private; MIT) | `FetchContent` (pinned archive + SHA-256) |
+| GoogleTest | v1.18.0 (tests only) | `FetchContent` (pinned archive + SHA-256) |
+| Google Benchmark | v1.10.0 (opt-in benchmarks only) | `FetchContent` (pinned archive + SHA-256) |
+
+### Common Commands
 
 ```bash
-make build        # Release build
-make test         # Run tests
-make lint         # Check formatting
-make format       # Format code
-make coverage     # Code coverage report (requires lcov)
+make build                                          # Release build
+make test CMAKE_ARGS="-DNCEI_WARNINGS_AS_ERRORS=ON" # Build and run unit, property & corpus tests
+make debug                                          # Separate Debug build in build-debug/
+make bench                                          # Offline Glaze parse-throughput check
+make docs                                           # Build Doxygen HTML reference in build-docs/html
+make consumers                                      # Verify installed & FetchContent consumers
+make lint                                           # Check clang-format + explicit local types
+make format                                         # Format C++ sources in place
 ```
 
 ### CMake Options
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `NCEI_BUILD_TESTS` | `ON` | Build unit tests |
-| `NCEI_BUILD_EXAMPLES` | `ON` | Build examples |
-| `NCEI_ENABLE_LTO` | `ON` | Link-time optimization |
-| `NCEI_ENABLE_NETCDF` | `OFF` | Reserved; no decoder is implemented |
-| `NCEI_ENABLE_SANITIZERS` | `OFF` | ASan + UBSan |
+| `NCEI_BUILD_TESTS` | `ON` (top-level) | Build unit, property-based, and corpus-replay tests |
+| `NCEI_BUILD_EXAMPLES` | `ON` (top-level) | Build example programs |
+| `NCEI_BUILD_BENCHMARKS` | `OFF` | Build opt-in Google Benchmark suite (`benchmarks/`) |
+| `NCEI_BUILD_FUZZERS` | `OFF` | Build LLVM Clang `libFuzzer` targets (`tests/fuzz/`); disables install targets |
+| `NCEI_ENABLE_LTO` | `ON` (top-level) | Enable interprocedural optimization for Release builds |
+| `NCEI_NATIVE_ARCH` | `OFF` | Pass `-march=native` on Release builds |
+| `NCEI_ENABLE_NETCDF` | `OFF` | Reserved; no NetCDF decoder is included |
+| `NCEI_ENABLE_SANITIZERS` | `OFF` | Enable non-recoverable ASan + UBSan (`-fno-sanitize-recover=all`) |
+| `NCEI_ENABLE_THREAD_SANITIZER` | `OFF` | Enable ThreadSanitizer (mutually exclusive with ASan/fuzzers/MSVC) |
+| `NCEI_ENABLE_COVERAGE` | `OFF` | Enable gcov coverage instrumentation |
+| `NCEI_WARNINGS_AS_ERRORS` | `OFF` | Enable `-Werror` / `/WX` on repo-owned targets |
 
-Embedded builds default tests, examples, and LTO to OFF and preserve parent release flags.
+Embedded builds (`FetchContent` / `add_subdirectory`) default tests, examples, benchmarks, fuzzers, and LTO to `OFF` and preserve parent release flags.
 
 ## Using as a Dependency
+
+### CMake `FetchContent`
 
 ```cmake
 include(FetchContent)
 FetchContent_Declare(ncei-cpp
     GIT_REPOSITORY https://github.com/Reddimus/ncei-cpp.git
-    GIT_TAG v0.4.0
+    GIT_TAG v0.5.0
 )
 FetchContent_MakeAvailable(ncei-cpp)
-target_link_libraries(myapp PRIVATE ncei)
+target_link_libraries(myapp PRIVATE ncei::ncei)
 ```
 
-Or after installation:
+### Installed CMake Package
 
 ```cmake
 find_package(ncei CONFIG REQUIRED)
 target_link_libraries(myapp PRIVATE ncei::ncei)
 ```
 
-## Architecture
+### vcpkg & Homebrew Scaffolding
 
-```mermaid
-graph LR
-    ncei_core["ncei_core<br/><small>error, rate_limit, retry<br/>date_range, csv_parser</small>"]
-    ncei_http["ncei_http<br/><small>libcurl HTTP client</small>"]
-    ncei_models["ncei_models<br/><small>CDO models (7)<br/>Data Service models (3)</small>"]
-    ncei_cdo["ncei_cdo<br/><small>CDOClient<br/>7 endpoints + auto-pagination</small>"]
-    ncei_data["ncei_data<br/><small>DataServiceClient<br/>multi-format parsing</small>"]
-    ncei["ncei<br/><small>INTERFACE</small>"]
-
-    ncei_core --> ncei_http
-    ncei_core --> ncei_models
-    ncei_http --> ncei_cdo
-    ncei_http --> ncei_data
-    ncei_models --> ncei_cdo
-    ncei_models --> ncei_data
-    ncei_cdo --> ncei
-    ncei_data --> ncei
-```
-
-### Data Flow
-
-```mermaid
-sequenceDiagram
-    participant App
-    participant CDOClient
-    participant RateLimiter
-    participant HttpClient
-    participant CDO API
-
-    App->>CDOClient: get_data_all(3-year range)
-    CDOClient->>CDOClient: split_date_range(365 days)
-    loop Each 1-year chunk
-        loop Each page (offset 1, 1001, ...)
-            CDOClient->>RateLimiter: acquire()
-            RateLimiter-->>CDOClient: token granted
-            CDOClient->>HttpClient: GET /data?...
-            HttpClient->>CDO API: HTTP GET + token header
-            CDO API-->>HttpClient: JSON response
-            HttpClient-->>CDOClient: HttpResponse
-            CDOClient->>CDOClient: parse CDOResponse<DataRecord>
-        end
-    end
-    CDOClient-->>App: Result<vector<DataRecord>>
-```
-
-## API Coverage
-
-### CDO Web Services v2 (token required)
-
-| Endpoint | Methods |
-|----------|---------|
-| Datasets | `get_datasets()`, `get_dataset(id)` |
-| Data Categories | `get_data_categories()`, `get_data_category(id)` |
-| Data Types | `get_data_types()`, `get_data_type(id)` |
-| Location Categories | `get_location_categories()`, `get_location_category(id)` |
-| Locations | `get_locations()`, `get_location(id)` |
-| Stations | `get_stations()`, `get_station(id)` |
-| Data | `get_data(params)`, `get_data_all(params)` |
-
-### Access Data Service (no auth)
-
-| Endpoint | Methods |
-|----------|---------|
-| Data (data/v1) | `get_data(params)`, `get_data_raw(params)` |
-| Metadata (support/v3) | `get_dataset_metadata(id)` |
-
-### Available Datasets
-
-GHCND (daily), GSOM (monthly), GSOY (yearly), daily-summaries, global-hourly, global-summary-of-the-month, local-climatological-data, normals-daily, normals-monthly, and 90+ more.
+- **vcpkg:** Root [vcpkg.json](vcpkg.json) pins the manifest baseline; [ports/ncei-cpp/](ports/ncei-cpp/) and [versions/](versions/) provide custom filesystem-registry scaffolding with offline `glaze v9.1.0` staging (`git-tree` entries are populated once the release tag is published).
+- **Homebrew:** [Formula/ncei-cpp.rb](Formula/ncei-cpp.rb) provides formula scaffolding with offline `glaze v9.1.0` resource staging (use `--HEAD` until tagged release checksums are populated).
 
 ## Examples
 
 ```bash
 export NCEI_CDO_TOKEN="your_token_here"
-make run-basic_cdo_usage        # List datasets
-make run-historical_temperature # Daily temps for a station
-make run-multi_year_data        # Auto-splitting demo
-make run-format_comparison      # CSV vs JSON (no auth)
-make run-data_service_search    # Dataset metadata (no auth)
+make run-basic_cdo_usage        # List CDO datasets and categories
+make run-historical_temperature # Daily TMAX/TMIN for a station
+make run-multi_year_data        # Automatic 1-year date splitting
+make run-format_comparison      # CSV vs JSON comparison (no token)
+make run-data_service_search    # Dataset field metadata (no token)
 ```
-
-## Dependencies
-
-| Library | Purpose | Integration |
-|---------|---------|-------------|
-| libcurl | HTTP requests | `find_package(CURL)` |
-| Glaze v9.0.0 | JSON parsing (compile-time reflection) | `FetchContent` |
-| GoogleTest | Unit testing | `FetchContent` |
-
-Date utilities validate YYYY-MM-DD and throw for invalid dates or ranges. Client methods return request/parse errors through Result; allocation failures can throw. HTTP responses default to a 64 MiB decompressed limit (`max_response_bytes=0` disables it). Extra request headers disable automatic redirects to avoid forwarding credentials.
-
-Access metadata maps `dataTypes` into `DatasetMetadata::fields`, including units and scale factors. Data values retain upstream scaling.
-
-CDO metadata uses one-based record offsets. Every retry consumes a pacing token and daily quota. Quota reset is tracked at UTC midnight; quotas used outside this process are not tracked. `make bench` parses offline and makes no requests. NetCDF/PDF bytes are available through `get_data_raw()`; no decoder is included.
 
 ## References
 
 - [CDO Web Services v2 Documentation](https://www.ncei.noaa.gov/cdo-web/webservices/v2)
 - [NCEI Access Data Service API Documentation](https://www.ncei.noaa.gov/support/access-data-service-api-user-documentation)
-- [NCEI Data Access Portal](https://www.ncei.noaa.gov/access)
+- [NCEI Climate at a Glance](https://www.ncei.noaa.gov/access/monitoring/climate-at-a-glance/)
 - [CDO API Token Registration](https://www.ncei.noaa.gov/cdo-web/token)
-- [NCEI API Guide (Community)](https://github.com/partytax/ncei-api-guide)
-- [Available CDO Datasets](https://www.ncei.noaa.gov/cdo-web/datasets)
+- [API Reference (Doxygen)](https://reddimus.github.io/ncei-cpp/)
 
-## Contributing
+## Contributing & License
 
-Issues and pull requests are welcome. For non-trivial changes please
-open an issue first to discuss the approach. Local dev loop:
+See [CONTRIBUTING.md](CONTRIBUTING.md) for local build, sanitizer, `clang-tidy`, fuzzing, benchmark, and consumer verification instructions. Security disclosures follow [SECURITY.md](SECURITY.md).
 
-```bash
-make build           # cmake -B build && cmake --build build
-make test            # ctest --output-on-failure
-make lint            # clang-format --dry-run -Werror
-make format          # clang-format -i (call before pushing)
-```
-
-CI runs the same lint+build+test on push and PR (Ubuntu 24.04 +
-macos-latest); see `.github/workflows/ci.yml`.
-
-## License
-
-MIT
+Licensed under the [MIT License](LICENSE).

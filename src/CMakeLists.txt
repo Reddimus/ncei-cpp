@@ -77,6 +77,13 @@ add_library(ncei::ncei ALIAS ncei)
 target_include_directories(ncei_core SYSTEM PRIVATE ${glaze_SOURCE_DIR}/include)
 target_include_directories(ncei_models SYSTEM PRIVATE ${glaze_SOURCE_DIR}/include)
 
+foreach(ncei_lib IN ITEMS ncei_core ncei_http ncei_models ncei_cdo ncei_data)
+    ncei_apply_warnings(${ncei_lib})
+    if(NCEI_BUILD_FUZZERS)
+        target_compile_options(${ncei_lib} PRIVATE -fsanitize=fuzzer-no-link)
+    endif()
+endforeach()
+
 if(WIN32)
     target_compile_definitions(ncei_http PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()

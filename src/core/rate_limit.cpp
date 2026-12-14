@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <utility>
 
 namespace ncei {
 namespace {
@@ -42,7 +43,7 @@ void RateLimiter::refill() noexcept {
 		return;
 	}
 	const std::int64_t total = static_cast<std::int64_t>(tokens_) + earned;
-	if (total >= config_.max_tokens) {
+	if (std::cmp_greater_equal(total, config_.max_tokens)) {
 		tokens_ = config_.max_tokens;
 		last_refill_ = now;
 	} else {
@@ -52,7 +53,7 @@ void RateLimiter::refill() noexcept {
 }
 
 bool RateLimiter::try_acquire() noexcept {
-	std::lock_guard<std::mutex> lock(mutex_);
+	const std::scoped_lock lock(mutex_);
 	check_daily_reset();
 
 	// Check daily limit (0 = no daily limit)
@@ -72,17 +73,7 @@ bool RateLimiter::try_acquire() noexcept {
 }
 
 bool RateLimiter::acquire() {
-	if (config_.max_wait) {
-		return acquire_for(*config_.max_wait);
-	}
-
-	// No max_wait: block indefinitely
-	while (true) {
-		if (try_acquire()) {
-			return true;
-		}
-		std::this_thread::sleep_for(std::chrono::milliseconds(10));
-	}
+	return acquire_for(config_.max_wait.value_or(std::chrono::milliseconds::max()));
 }
 
 bool RateLimiter::acquire_for(std::chrono::milliseconds max_wait) {
@@ -90,12 +81,18 @@ bool RateLimiter::acquire_for(std::chrono::milliseconds max_wait) {
 	const Clock::time_point now = Clock::now();
 	const std::chrono::milliseconds remaining =
 		std::chrono::duration_cast<std::chrono::milliseconds>(Clock::time_point::max() - now);
-	const Clock::time_point deadline = max_wait <= std::chrono::milliseconds::zero() ? now
-									   : max_wait >= remaining ? Clock::time_point::max()
-															   : now + max_wait;
+	Clock::time_point deadline = now;
+	if (max_wait >= remaining) {
+		deadline = Clock::time_point::max();
+	} else if (max_wait > std::chrono::milliseconds::zero()) {
+		deadline = now + max_wait;
+	}
 	while (true) {
 		if (try_acquire()) {
 			return true;
+		}
+		if (daily_requests_remaining() <= 0) {
+			return false;
 		}
 		const Clock::time_point current = Clock::now();
 		if (current >= deadline) {
@@ -108,7 +105,7 @@ bool RateLimiter::acquire_for(std::chrono::milliseconds max_wait) {
 }
 
 std::uint16_t RateLimiter::available_tokens() const noexcept {
-	std::lock_guard<std::mutex> lock(mutex_);
+	const std::scoped_lock lock(mutex_);
 	const std::int64_t earned = std::chrono::duration_cast<std::chrono::milliseconds>(
 									std::chrono::steady_clock::now() - last_refill_)
 									.count() /
@@ -119,7 +116,7 @@ std::uint16_t RateLimiter::available_tokens() const noexcept {
 }
 
 std::int32_t RateLimiter::daily_requests_remaining() const noexcept {
-	std::lock_guard<std::mutex> lock(mutex_);
+	const std::scoped_lock lock(mutex_);
 	if (config_.daily_limit <= 0) {
 		// daily_limit <= 0 means "no daily cap" (see rate_limit.hpp). Signal
 		// unlimited headroom — NOT 0, which callers (CDOClient::do_get) treat
@@ -134,7 +131,7 @@ std::int32_t RateLimiter::daily_requests_remaining() const noexcept {
 }
 
 void RateLimiter::reset() noexcept {
-	std::lock_guard<std::mutex> lock(mutex_);
+	const std::scoped_lock lock(mutex_);
 	tokens_ = config_.initial_tokens;
 	last_refill_ = std::chrono::steady_clock::now();
 	daily_requests_used_ = 0;

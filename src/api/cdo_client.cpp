@@ -3,11 +3,11 @@
 #include "ncei/models/common.hpp"
 
 #include <format>
-#include <iterator>
 #include <stdexcept>
 #include <utility>
 
 #include "../url.hpp"
+#include "client_detail.hpp"
 
 namespace ncei {
 
@@ -19,6 +19,62 @@ struct CDOClient::Impl {
 	Impl(ClientConfig http_config, RateLimiter::Config rl_config, RetryPolicy rp)
 		: http(std::move(http_config)), rate_limiter(rl_config), retry(std::move(rp)) {}
 };
+
+namespace {
+
+Result<void> validate_pagination_bounds(const std::optional<std::int32_t>& limit,
+										const std::optional<std::int32_t>& offset) {
+	if (limit && (*limit < kCdoMinLimit || *limit > kCdoMaxLimit)) {
+		return std::unexpected(Error::invalid_request(
+			std::format("CDO limit must be between {} and {}", kCdoMinLimit, kCdoMaxLimit)));
+	}
+	if (offset && *offset < kCdoMinOffset) {
+		return std::unexpected(
+			Error::invalid_request(std::format("CDO offset must be >= {}", kCdoMinOffset)));
+	}
+	return {};
+}
+
+Error make_quota_error(const RateLimiter& limiter) {
+	Error err = Error::quota_exceeded("CDO daily request quota exceeded");
+	err.detail = std::format("Daily limit of {} requests reached; quota resets at 00:00 UTC",
+							 limiter.config().daily_limit);
+	return err;
+}
+
+template <typename T, typename Getter>
+Result<CDOResponse<T>> fetch_cdo_list(Getter&& get_fn, const std::string& query,
+									  const CDOListParams& params) {
+	const Result<void> valid = validate_pagination_bounds(params.limit, params.offset);
+	if (!valid) {
+		return std::unexpected(valid.error());
+	}
+	return detail::parse_http_body<CDOResponse<T>>(
+		get_fn(query),
+		[](std::string_view body, CDOResponse<T>& out) { return deserialize_cdo_list(body, out); });
+}
+
+template <typename T, typename Getter, typename Deserializer>
+Result<T> fetch_cdo_single(Getter&& get_fn, std::string_view base, const std::string& id,
+						   Deserializer&& deserializer) {
+	if (id.empty()) {
+		return std::unexpected(Error::invalid_request("CDO resource ID must not be empty"));
+	}
+	const std::string path = std::string(base) + "/" + detail::encode(id);
+	return detail::parse_http_body<T>(get_fn(path), std::forward<Deserializer>(deserializer));
+}
+
+template <typename Params>
+void append_common_cdo_params(detail::QueryBuilder& query, const Params& params) {
+	query.add_opt("locationid", params.location_id);
+	query.add_opt("stationid", params.station_id);
+	query.add_opt("sortfield", params.sort_field);
+	query.add_opt("sortorder", params.sort_order);
+	query.add_opt_int("limit", params.limit);
+	query.add_opt_int("offset", params.offset);
+}
+
+} // namespace
 
 CDOClient::CDOClient(Config config) {
 	if (config.http.base_url.empty()) {
@@ -34,17 +90,11 @@ CDOClient::CDOClient(CDOClient&&) noexcept = default;
 CDOClient& CDOClient::operator=(CDOClient&&) noexcept = default;
 
 HttpClient& CDOClient::http_client() {
-	if (!impl_) {
-		throw std::logic_error("Moved-from client");
-	}
-	return impl_->http;
+	return detail::require_http(impl_);
 }
 
 const HttpClient& CDOClient::http_client() const {
-	if (!impl_) {
-		throw std::logic_error("Moved-from client");
-	}
-	return impl_->http;
+	return detail::require_http(impl_);
 }
 
 std::int32_t CDOClient::daily_requests_remaining() const noexcept {
@@ -56,12 +106,16 @@ Result<HttpResponse> CDOClient::do_get(std::string_view path) {
 		return std::unexpected(Error::network("Client not initialized"));
 	}
 	return with_retry(
-		[&]() -> Result<HttpResponse> {
+		[&] -> Result<HttpResponse> {
 			if (impl_->rate_limiter.daily_requests_remaining() <= 0) {
-				return std::unexpected(Error::quota_exceeded("CDO daily request quota exceeded"));
+				return std::unexpected(make_quota_error(impl_->rate_limiter));
 			}
 			if (!impl_->rate_limiter.acquire()) {
-				return std::unexpected(Error::rate_limited("Rate limit acquisition timed out"));
+				if (impl_->rate_limiter.daily_requests_remaining() <= 0) {
+					return std::unexpected(make_quota_error(impl_->rate_limiter));
+				}
+				return std::unexpected(
+					Error::rate_limited("CDO per-second rate limiter timed out"));
 			}
 			return impl_->http.get(path);
 		},
@@ -69,299 +123,120 @@ Result<HttpResponse> CDOClient::do_get(std::string_view path) {
 }
 
 std::string CDOClient::build_list_query(std::string_view base, const CDOListParams& params) {
-	std::string url(base);
-	url.reserve(url.size() + 256);
-	std::back_insert_iterator<std::string> out(url);
-	char sep = '?';
-
-	auto append = [&](std::string_view key, const auto& value) {
-		std::format_to(out, "{}{}={}", sep, key, detail::encode(std::format("{}", value)));
-		sep = '&';
-	};
-
-	if (params.dataset_id)
-		append("datasetid", *params.dataset_id);
-	if (params.location_id)
-		append("locationid", *params.location_id);
-	if (params.station_id)
-		append("stationid", *params.station_id);
-	if (params.data_type_id)
-		append("datatypeid", *params.data_type_id);
-	if (params.data_category_id)
-		append("datacategoryid", *params.data_category_id);
-	if (params.location_category_id)
-		append("locationcategoryid", *params.location_category_id);
-	if (params.start_date)
-		append("startdate", *params.start_date);
-	if (params.end_date)
-		append("enddate", *params.end_date);
-	if (params.sort_field)
-		append("sortfield", *params.sort_field);
-	if (params.sort_order)
-		append("sortorder", *params.sort_order);
-	if (params.limit)
-		append("limit", *params.limit);
-	if (params.offset)
-		append("offset", *params.offset);
-
-	return url;
+	detail::QueryBuilder query(base);
+	query.add_opt("datasetid", params.dataset_id);
+	query.add_opt("datatypeid", params.data_type_id);
+	query.add_opt("datacategoryid", params.data_category_id);
+	query.add_opt("locationcategoryid", params.location_category_id);
+	query.add_opt("startdate", params.start_date);
+	query.add_opt("enddate", params.end_date);
+	append_common_cdo_params(query, params);
+	return std::move(query).finish();
 }
 
 std::string CDOClient::build_data_query(const GetDataParams& params) {
-	std::string url =
-		std::format("/data?datasetid={}&startdate={}&enddate={}", detail::encode(params.dataset_id),
-					detail::encode(params.start_date), detail::encode(params.end_date));
-	std::back_insert_iterator<std::string> out(url);
-
+	detail::QueryBuilder query("/data");
+	query.add_encoded("datasetid", params.dataset_id);
+	query.add_encoded("startdate", params.start_date);
+	query.add_encoded("enddate", params.end_date);
 	if (params.data_type_ids) {
 		for (const std::string& dt : *params.data_type_ids) {
-			std::format_to(out, "&datatypeid={}", detail::encode(dt));
+			query.add_encoded("datatypeid", dt);
 		}
 	}
-	if (params.location_id)
-		std::format_to(out, "&locationid={}", detail::encode(*params.location_id));
-	if (params.station_id)
-		std::format_to(out, "&stationid={}", detail::encode(*params.station_id));
-	if (params.sort_field)
-		std::format_to(out, "&sortfield={}", detail::encode(*params.sort_field));
-	if (params.sort_order)
-		std::format_to(out, "&sortorder={}", detail::encode(*params.sort_order));
-	if (params.limit)
-		std::format_to(out, "&limit={}", *params.limit);
-	if (params.offset)
-		std::format_to(out, "&offset={}", *params.offset);
-	if (params.units)
-		std::format_to(out, "&units={}", detail::encode(*params.units));
-	if (params.include_metadata) {
-		std::format_to(out, "&includemetadata={}", *params.include_metadata ? "true" : "false");
-	}
-
-	return url;
+	append_common_cdo_params(query, params);
+	query.add_opt("units", params.units);
+	query.add_opt_bool("includemetadata", params.include_metadata);
+	return std::move(query).finish();
 }
-
-namespace {
-
-// Dispatch a single-record HTTP response body to its model-specific
-// `deserialize_*` overload. Wrapped in a template that selects the right
-// helper at call site so the per-endpoint code below stays uniform.
-
-Result<void> dispatch_deserialize(std::string_view body, Dataset& out) {
-	return deserialize_dataset(body, out);
-}
-Result<void> dispatch_deserialize(std::string_view body, DataCategory& out) {
-	return deserialize_data_category(body, out);
-}
-Result<void> dispatch_deserialize(std::string_view body, DataType& out) {
-	return deserialize_data_type(body, out);
-}
-Result<void> dispatch_deserialize(std::string_view body, LocationCategory& out) {
-	return deserialize_location_category(body, out);
-}
-Result<void> dispatch_deserialize(std::string_view body, Location& out) {
-	return deserialize_location(body, out);
-}
-Result<void> dispatch_deserialize(std::string_view body, CDOStation& out) {
-	return deserialize_station(body, out);
-}
-Result<void> dispatch_deserialize(std::string_view body, DataRecord& out) {
-	return deserialize_data_record(body, out);
-}
-
-template <typename T>
-Result<CDOResponse<T>> parse_list_response(const HttpResponse& response) {
-	CDOResponse<T> result;
-	Result<void> ec = deserialize_cdo_list(response.body, result);
-	if (!ec) {
-		return std::unexpected(ec.error());
-	}
-	return result;
-}
-
-template <typename T>
-Result<T> parse_single_response(const HttpResponse& response) {
-	T obj;
-	Result<void> ec = dispatch_deserialize(response.body, obj);
-	if (!ec) {
-		return std::unexpected(ec.error());
-	}
-	return obj;
-}
-
-} // namespace
-
-// --- Datasets ---
 
 Result<CDOResponse<Dataset>> CDOClient::get_datasets(const CDOListParams& params) {
-	std::string query = build_list_query("/datasets", params);
-	Result<HttpResponse> response = do_get(query);
-	if (!response) {
-		return std::unexpected(response.error());
-	}
-	if (response->status_code != 200) {
-		return std::unexpected(Error::from_response(response->status_code, response->body));
-	}
-	return parse_list_response<Dataset>(*response);
+	return fetch_cdo_list<Dataset>([this](std::string_view p) { return do_get(p); },
+								   build_list_query("/datasets", params), params);
 }
 
 Result<Dataset> CDOClient::get_dataset(const std::string& id) {
-	std::string path = "/datasets/" + detail::encode(id);
-	Result<HttpResponse> response = do_get(path);
-	if (!response) {
-		return std::unexpected(response.error());
-	}
-	if (response->status_code != 200) {
-		return std::unexpected(Error::from_response(response->status_code, response->body));
-	}
-	return parse_single_response<Dataset>(*response);
+	return fetch_cdo_single<Dataset>([this](std::string_view p) { return do_get(p); }, "/datasets",
+									 id, deserialize_dataset);
 }
 
-// --- Data Categories ---
-
 Result<CDOResponse<DataCategory>> CDOClient::get_data_categories(const CDOListParams& params) {
-	std::string query = build_list_query("/datacategories", params);
-	Result<HttpResponse> response = do_get(query);
-	if (!response) {
-		return std::unexpected(response.error());
-	}
-	if (response->status_code != 200) {
-		return std::unexpected(Error::from_response(response->status_code, response->body));
-	}
-	return parse_list_response<DataCategory>(*response);
+	return fetch_cdo_list<DataCategory>([this](std::string_view p) { return do_get(p); },
+										build_list_query("/datacategories", params), params);
 }
 
 Result<DataCategory> CDOClient::get_data_category(const std::string& id) {
-	std::string path = "/datacategories/" + detail::encode(id);
-	Result<HttpResponse> response = do_get(path);
-	if (!response) {
-		return std::unexpected(response.error());
-	}
-	if (response->status_code != 200) {
-		return std::unexpected(Error::from_response(response->status_code, response->body));
-	}
-	return parse_single_response<DataCategory>(*response);
+	return fetch_cdo_single<DataCategory>([this](std::string_view p) { return do_get(p); },
+										  "/datacategories", id, deserialize_data_category);
 }
 
-// --- Data Types ---
-
 Result<CDOResponse<DataType>> CDOClient::get_data_types(const CDOListParams& params) {
-	std::string query = build_list_query("/datatypes", params);
-	Result<HttpResponse> response = do_get(query);
-	if (!response) {
-		return std::unexpected(response.error());
-	}
-	if (response->status_code != 200) {
-		return std::unexpected(Error::from_response(response->status_code, response->body));
-	}
-	return parse_list_response<DataType>(*response);
+	return fetch_cdo_list<DataType>([this](std::string_view p) { return do_get(p); },
+									build_list_query("/datatypes", params), params);
 }
 
 Result<DataType> CDOClient::get_data_type(const std::string& id) {
-	std::string path = "/datatypes/" + detail::encode(id);
-	Result<HttpResponse> response = do_get(path);
-	if (!response) {
-		return std::unexpected(response.error());
-	}
-	if (response->status_code != 200) {
-		return std::unexpected(Error::from_response(response->status_code, response->body));
-	}
-	return parse_single_response<DataType>(*response);
+	return fetch_cdo_single<DataType>([this](std::string_view p) { return do_get(p); },
+									  "/datatypes", id, deserialize_data_type);
 }
-
-// --- Location Categories ---
 
 Result<CDOResponse<LocationCategory>>
 CDOClient::get_location_categories(const CDOListParams& params) {
-	std::string query = build_list_query("/locationcategories", params);
-	Result<HttpResponse> response = do_get(query);
-	if (!response) {
-		return std::unexpected(response.error());
-	}
-	if (response->status_code != 200) {
-		return std::unexpected(Error::from_response(response->status_code, response->body));
-	}
-	return parse_list_response<LocationCategory>(*response);
+	return fetch_cdo_list<LocationCategory>([this](std::string_view p) { return do_get(p); },
+											build_list_query("/locationcategories", params),
+											params);
 }
 
 Result<LocationCategory> CDOClient::get_location_category(const std::string& id) {
-	std::string path = "/locationcategories/" + detail::encode(id);
-	Result<HttpResponse> response = do_get(path);
-	if (!response) {
-		return std::unexpected(response.error());
-	}
-	if (response->status_code != 200) {
-		return std::unexpected(Error::from_response(response->status_code, response->body));
-	}
-	return parse_single_response<LocationCategory>(*response);
+	return fetch_cdo_single<LocationCategory>([this](std::string_view p) { return do_get(p); },
+											  "/locationcategories", id,
+											  deserialize_location_category);
 }
 
-// --- Locations ---
-
 Result<CDOResponse<Location>> CDOClient::get_locations(const CDOListParams& params) {
-	std::string query = build_list_query("/locations", params);
-	Result<HttpResponse> response = do_get(query);
-	if (!response) {
-		return std::unexpected(response.error());
-	}
-	if (response->status_code != 200) {
-		return std::unexpected(Error::from_response(response->status_code, response->body));
-	}
-	return parse_list_response<Location>(*response);
+	return fetch_cdo_list<Location>([this](std::string_view p) { return do_get(p); },
+									build_list_query("/locations", params), params);
 }
 
 Result<Location> CDOClient::get_location(const std::string& id) {
-	std::string path = "/locations/" + detail::encode(id);
-	Result<HttpResponse> response = do_get(path);
-	if (!response) {
-		return std::unexpected(response.error());
-	}
-	if (response->status_code != 200) {
-		return std::unexpected(Error::from_response(response->status_code, response->body));
-	}
-	return parse_single_response<Location>(*response);
+	return fetch_cdo_single<Location>([this](std::string_view p) { return do_get(p); },
+									  "/locations", id, deserialize_location);
 }
 
-// --- Stations ---
-
 Result<CDOResponse<CDOStation>> CDOClient::get_stations(const CDOListParams& params) {
-	std::string query = build_list_query("/stations", params);
-	Result<HttpResponse> response = do_get(query);
-	if (!response) {
-		return std::unexpected(response.error());
-	}
-	if (response->status_code != 200) {
-		return std::unexpected(Error::from_response(response->status_code, response->body));
-	}
-	return parse_list_response<CDOStation>(*response);
+	return fetch_cdo_list<CDOStation>([this](std::string_view p) { return do_get(p); },
+									  build_list_query("/stations", params), params);
 }
 
 Result<CDOStation> CDOClient::get_station(const std::string& id) {
-	std::string path = "/stations/" + detail::encode(id);
-	Result<HttpResponse> response = do_get(path);
-	if (!response) {
-		return std::unexpected(response.error());
-	}
-	if (response->status_code != 200) {
-		return std::unexpected(Error::from_response(response->status_code, response->body));
-	}
-	return parse_single_response<CDOStation>(*response);
+	return fetch_cdo_single<CDOStation>([this](std::string_view p) { return do_get(p); },
+										"/stations", id, deserialize_station);
 }
 
-// --- Data ---
-
 Result<CDOResponse<DataRecord>> CDOClient::get_data(const GetDataParams& params) {
-	std::string query = build_data_query(params);
-	Result<HttpResponse> response = do_get(query);
-	if (!response) {
-		return std::unexpected(response.error());
+	if (params.dataset_id.empty() || params.start_date.empty() || params.end_date.empty()) {
+		return std::unexpected(
+			Error::invalid_request("CDO get_data requires dataset_id, start_date, and end_date"));
 	}
-	if (response->status_code != 200) {
-		return std::unexpected(Error::from_response(response->status_code, response->body));
+	const Result<void> valid = validate_pagination_bounds(params.limit, params.offset);
+	if (!valid) {
+		return std::unexpected(valid.error());
 	}
-	return parse_list_response<DataRecord>(*response);
+	return detail::parse_http_body<CDOResponse<DataRecord>>(
+		do_get(build_data_query(params)), [](std::string_view body, CDOResponse<DataRecord>& out) {
+			return deserialize_cdo_list(body, out);
+		});
 }
 
 Result<std::vector<DataRecord>> CDOClient::get_data_all(const GetDataParams& params) {
-	std::vector<DataRecord> all_records;
+	if (params.dataset_id.empty()) {
+		return std::unexpected(Error::invalid_request("CDO dataset_id must not be empty"));
+	}
+	const Result<void> valid = validate_pagination_bounds(params.limit, params.offset);
+	if (!valid) {
+		return std::unexpected(valid.error());
+	}
+
 	std::vector<DateRange> ranges;
 	try {
 		ranges = split_date_range(params.start_date, params.end_date);
@@ -371,8 +246,11 @@ Result<std::vector<DataRecord>> CDOClient::get_data_all(const GetDataParams& par
 		return std::unexpected(Error::invalid_request(error.what()));
 	}
 
-	for (const DateRange& range : ranges) {
-		std::int32_t current_offset = 1;
+	std::vector<DataRecord> all_records;
+	for (std::size_t idx = 0; idx < ranges.size(); ++idx) {
+		const DateRange& range = ranges[idx];
+		std::int32_t current_offset =
+			idx == 0 ? params.offset.value_or(kCdoMinOffset) : kCdoMinOffset;
 		bool has_more = true;
 
 		while (has_more) {
@@ -381,7 +259,7 @@ Result<std::vector<DataRecord>> CDOClient::get_data_all(const GetDataParams& par
 			chunk_params.end_date = range.second;
 			chunk_params.offset = current_offset;
 			if (!chunk_params.limit) {
-				chunk_params.limit = 1000; // CDO max per request
+				chunk_params.limit = kCdoMaxLimit;
 			}
 
 			Result<CDOResponse<DataRecord>> result = get_data(chunk_params);

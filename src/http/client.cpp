@@ -49,14 +49,21 @@ struct ResponseSink {
 	bool overflowed{false};
 };
 
+std::size_t checked_byte_count(std::size_t size, std::size_t count) noexcept {
+	if (size != 0 && count > (std::numeric_limits<std::size_t>::max() - 1) / size) {
+		return std::numeric_limits<std::size_t>::max();
+	}
+	return size * count;
+}
+
 // Libcurl's C stack must never unwind through a C++ allocation failure.
 std::size_t write_callback(char* data, std::size_t size, std::size_t count,
 						   void* userdata) noexcept {
 	ResponseSink& sink = *static_cast<ResponseSink*>(userdata);
-	if (size != 0 && count > std::numeric_limits<std::size_t>::max() / size) {
+	const std::size_t bytes = checked_byte_count(size, count);
+	if (bytes == std::numeric_limits<std::size_t>::max()) {
 		return 0;
 	}
-	const std::size_t bytes = size * count;
 	if (sink.limit > 0 && bytes > sink.limit - sink.response.body.size()) {
 		sink.overflowed = true;
 		return 0;
@@ -71,11 +78,11 @@ std::size_t write_callback(char* data, std::size_t size, std::size_t count,
 
 std::size_t header_callback(char* data, std::size_t size, std::size_t count,
 							void* userdata) noexcept {
-	ResponseSink& sink = *static_cast<ResponseSink*>(userdata);
-	if (size != 0 && count > std::numeric_limits<std::size_t>::max() / size) {
+	const std::size_t bytes = checked_byte_count(size, count);
+	if (bytes == std::numeric_limits<std::size_t>::max()) {
 		return 0;
 	}
-	const std::size_t bytes = size * count;
+	ResponseSink& sink = *static_cast<ResponseSink*>(userdata);
 	try {
 		const std::string_view line(data, bytes);
 		if (line.starts_with("HTTP/")) {
@@ -100,6 +107,32 @@ std::size_t header_callback(char* data, std::size_t size, std::size_t count,
 bool invalid_header(std::string_view value) {
 	return value.find_first_of(std::string_view{"\r\n\0", 3}) != std::string_view::npos;
 }
+
+class CurlHeaderList {
+public:
+	CurlHeaderList() = default;
+	~CurlHeaderList() {
+		if (head_ != nullptr) {
+			curl_slist_free_all(head_);
+		}
+	}
+	CurlHeaderList(const CurlHeaderList&) = delete;
+	CurlHeaderList& operator=(const CurlHeaderList&) = delete;
+
+	bool append(const std::string& header) noexcept {
+		curl_slist* next = curl_slist_append(head_, header.c_str());
+		if (next == nullptr) {
+			return false;
+		}
+		head_ = next;
+		return true;
+	}
+
+	[[nodiscard]] curl_slist* get() const noexcept { return head_; }
+
+private:
+	curl_slist* head_{nullptr};
+};
 } // namespace
 
 struct HttpClient::Impl {
@@ -129,30 +162,29 @@ Result<HttpResponse> HttpClient::get(std::string_view path) const {
 	const ClientConfig& config = impl_->config;
 	const std::string url =
 		!is_absolute_url(path) ? config.base_url + std::string(path) : std::string(path);
-	if (url.find('\0') != std::string::npos || invalid_header(config.user_agent) ||
-		invalid_header(config.accept) || config.timeout < std::chrono::seconds::zero()) {
+	if (url.contains('\0') || invalid_header(config.user_agent) || invalid_header(config.accept) ||
+		config.timeout < std::chrono::seconds::zero()) {
 		return std::unexpected(Error::invalid_request("Invalid URL, header, or timeout"));
 	}
-	using Headers = std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)>;
-	const std::string accept = "Accept: " + config.accept;
-	Headers headers(curl_slist_append(nullptr, accept.c_str()), &curl_slist_free_all);
-	if (!headers) {
+	CurlHeaderList headers;
+	if (!headers.append("Accept: " + config.accept)) {
 		return std::unexpected(Error::network("Could not allocate HTTP headers"));
 	}
 
 	for (const auto& [key, value] : config.extra_headers) {
-		if (key.empty() || key.find(':') != std::string::npos || invalid_header(key) ||
-			invalid_header(value)) {
+		if (key.empty() || key.contains(':') || invalid_header(key) || invalid_header(value)) {
 			return std::unexpected(Error::invalid_request("Invalid request header"));
 		}
-		curl_slist* appended = curl_slist_append(headers.get(), (key + ": " + value).c_str());
-		if (!appended) {
+		std::string line;
+		line.reserve(key.size() + 2 + value.size());
+		line.append(key);
+		line.append(": ");
+		line.append(value);
+		if (!headers.append(line)) {
 			return std::unexpected(Error::network("Could not allocate request headers"));
 		}
-		(void)headers.release();
-		headers.reset(appended);
 	}
-	ResponseSink sink{{}, config.max_response_bytes};
+	ResponseSink sink{.response = {}, .limit = config.max_response_bytes};
 	CURL* curl = impl_->curl;
 	curl_easy_reset(curl);
 	const long timeout = static_cast<long>(
@@ -200,7 +232,8 @@ const ClientConfig& HttpClient::config() const noexcept {
 	if (impl_) {
 		return impl_->config;
 	}
-	static const ClientConfig moved_from{.base_url = {}, .user_agent = {}, .accept = {}};
+	static const ClientConfig moved_from{
+		.base_url = {}, .user_agent = {}, .accept = {}, .extra_headers = {}};
 	return moved_from;
 }
 } // namespace ncei
