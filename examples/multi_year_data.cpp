@@ -1,18 +1,21 @@
 #include "ncei/ncei.hpp"
 
-#include <cstdlib>
 #include <iomanip>
 #include <iostream>
+#include <optional>
+#include <string>
+
+#include "env_util.hpp"
 
 int main() {
-	const char* token_env = std::getenv("NCEI_CDO_TOKEN");
+	const std::optional<std::string> token_env = get_env_var("NCEI_CDO_TOKEN");
 	if (!token_env) {
 		std::cerr << "Set NCEI_CDO_TOKEN environment variable\n";
 		return 1;
 	}
 
 	ncei::CDOClient::Config config;
-	config.token = token_env;
+	config.token = *token_env;
 	ncei::CDOClient client(std::move(config));
 
 	// Fetch 3 years of TMAX data using get_data_all()

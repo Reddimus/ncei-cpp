@@ -80,9 +80,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   re-break us), and the new `{"departure": <num|str>}` envelope is
   unwrapped. Any other inner keys (e.g. a future `"rank"` /
   `"uncertainty"`) are ignored. Tests in
-  `tests/test_climate_index.cpp::ParsesCagDepartureObjectForm` /
-  `ParsesCagDepartureStringInsideObject` /
-  `RejectsCagObjectWithoutDeparture` pin all three regimes.
+  `tests/test_climate_index.cpp` (`ParsesCagDepartureObjectForm`,
+  `ParsesCagDepartureStringInsideObject`, and
+  `RejectsCagObjectWithoutDeparture`) pin all three regimes.
 
 ## [0.3.0] - 2026-05-17
 
