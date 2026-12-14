@@ -6,6 +6,7 @@
 #include "ncei/http_client.hpp"
 #include "ncei/retry.hpp"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <chrono>
@@ -53,12 +54,8 @@ bool is_http_weekday(std::string_view token) noexcept {
 	static constexpr std::array<std::string_view, 7> kDays = {
 		"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat",
 	};
-	for (std::string_view day : kDays) {
-		if (token == day) {
-			return true;
-		}
-	}
-	return false;
+	return std::ranges::any_of(kDays,
+							   [token](std::string_view day) noexcept { return day == token; });
 }
 
 /// Parse RFC 9110 IMF-fixdate: "Sun, 06 Nov 1994 08:49:37 GMT"
