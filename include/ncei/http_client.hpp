@@ -25,7 +25,7 @@ struct HttpResponse {
 /// HTTP client configuration
 struct ClientConfig {
 	std::string base_url;
-	std::string user_agent{"ncei-cpp/0.5.0"};
+	std::string user_agent{"ncei-cpp/0.5.1"};
 	std::string accept{"application/json"};
 	std::chrono::seconds timeout{30};
 	bool verify_ssl{true};

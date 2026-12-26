@@ -273,7 +273,7 @@ Embedded builds (`FetchContent` / `add_subdirectory`) default tests, examples, b
 include(FetchContent)
 FetchContent_Declare(ncei-cpp
     GIT_REPOSITORY https://github.com/Reddimus/ncei-cpp.git
-    GIT_TAG v0.5.0
+    GIT_TAG v0.5.1
 )
 FetchContent_MakeAvailable(ncei-cpp)
 target_link_libraries(myapp PRIVATE ncei::ncei)

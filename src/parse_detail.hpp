@@ -3,11 +3,16 @@
 #include <cctype>
 #include <cerrno>
 #include <charconv>
+#include <clocale>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
 #include <string>
 #include <string_view>
+
+#if defined(_LIBCPP_VERSION) && _LIBCPP_VERSION < 200000 && defined(__APPLE__)
+#include <xlocale.h>
+#endif
 
 namespace ncei::detail {
 
@@ -107,7 +112,24 @@ namespace ncei::detail {
 								double& parsed_val) noexcept -> bool {
 		errno = 0;
 		char* end = nullptr;
+#if defined(__APPLE__) || defined(__unix__) || defined(__linux__)
+		struct CNumericLocale {
+			locale_t handle{newlocale(LC_NUMERIC_MASK, "C", nullptr)};
+			~CNumericLocale() {
+				if (handle != nullptr) {
+					freelocale(handle);
+				}
+			}
+			CNumericLocale() = default;
+			CNumericLocale(const CNumericLocale&) = delete;
+			CNumericLocale& operator=(const CNumericLocale&) = delete;
+		};
+		static const CNumericLocale kCLocale;
+		parsed_val = kCLocale.handle != nullptr ? strtod_l(cstr, &end, kCLocale.handle)
+												: std::strtod(cstr, &end);
+#else
 		parsed_val = std::strtod(cstr, &end);
+#endif
 		return errno == 0 && end == cstr + len && std::isfinite(parsed_val);
 	};
 	if (text.size() < 128) {

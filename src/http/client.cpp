@@ -43,10 +43,14 @@ std::shared_ptr<const CurlRuntime> runtime() {
 	return value;
 }
 
+constexpr std::size_t kMaxResponseHeaderBytes = std::size_t{128} * 1024U;
+
 struct ResponseSink {
 	HttpResponse response{};
 	std::size_t limit;
+	std::size_t header_bytes{0};
 	bool overflowed{false};
+	bool header_overflowed{false};
 };
 
 std::size_t checked_byte_count(std::size_t size, std::size_t count) noexcept {
@@ -87,7 +91,13 @@ std::size_t header_callback(char* data, std::size_t size, std::size_t count,
 		const std::string_view line(data, bytes);
 		if (line.starts_with("HTTP/")) {
 			sink.response.headers.clear();
+			sink.header_bytes = 0;
 		}
+		if (sink.limit > 0 && bytes > kMaxResponseHeaderBytes - sink.header_bytes) {
+			sink.header_overflowed = true;
+			return 0;
+		}
+		sink.header_bytes += bytes;
 		const std::size_t colon = line.find(':');
 		if (colon != std::string_view::npos) {
 			const std::string_view raw = line.substr(colon + 1);
@@ -104,8 +114,35 @@ std::size_t header_callback(char* data, std::size_t size, std::size_t count,
 	return bytes;
 }
 
-bool invalid_header(std::string_view value) {
-	return value.find_first_of(std::string_view{"\r\n\0", 3}) != std::string_view::npos;
+/// RFC 9110 Section 5.6.2 HTTP field-name token validation (rejects whitespace, ':', ';', CTLs).
+bool is_valid_header_name(std::string_view key) noexcept {
+	if (key.empty()) {
+		return false;
+	}
+	return std::ranges::all_of(key, [](char ch) noexcept {
+		const unsigned char c = static_cast<unsigned char>(ch);
+		const bool alnum =
+			(c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+		const bool tchar_punct = c == '!' || c == '#' || c == '$' || c == '%' || c == '&' ||
+								 c == '\'' || c == '*' || c == '+' || c == '-' || c == '.' ||
+								 c == '^' || c == '_' || c == '`' || c == '|' || c == '~';
+		return alnum || tchar_punct;
+	});
+}
+
+/// RFC 9110 Section 5.5 header value check: rejects CR, LF, NUL, and other CTLs except HTAB.
+bool invalid_header_value(std::string_view value) noexcept {
+	return std::ranges::any_of(value, [](char ch) noexcept {
+		const unsigned char c = static_cast<unsigned char>(ch);
+		return (c < 0x20U && c != '\t') || c == 0x7FU;
+	});
+}
+
+bool invalid_url(std::string_view url) noexcept {
+	return std::ranges::any_of(url, [](char ch) noexcept {
+		const unsigned char c = static_cast<unsigned char>(ch);
+		return c <= 0x1FU || c == 0x7FU;
+	});
 }
 
 class CurlHeaderList {
@@ -162,8 +199,8 @@ Result<HttpResponse> HttpClient::get(std::string_view path) const {
 	const ClientConfig& config = impl_->config;
 	const std::string url =
 		!is_absolute_url(path) ? config.base_url + std::string(path) : std::string(path);
-	if (url.contains('\0') || invalid_header(config.user_agent) || invalid_header(config.accept) ||
-		config.timeout < std::chrono::seconds::zero()) {
+	if (invalid_url(url) || invalid_header_value(config.user_agent) ||
+		invalid_header_value(config.accept) || config.timeout < std::chrono::seconds::zero()) {
 		return std::unexpected(Error::invalid_request("Invalid URL, header, or timeout"));
 	}
 	CurlHeaderList headers;
@@ -172,7 +209,7 @@ Result<HttpResponse> HttpClient::get(std::string_view path) const {
 	}
 
 	for (const auto& [key, value] : config.extra_headers) {
-		if (key.empty() || key.contains(':') || invalid_header(key) || invalid_header(value)) {
+		if (!is_valid_header_name(key) || invalid_header_value(value)) {
 			return std::unexpected(Error::invalid_request("Invalid request header"));
 		}
 		std::string line;
@@ -213,11 +250,17 @@ Result<HttpResponse> HttpClient::get(std::string_view path) const {
 		return std::unexpected(Error::network("libcurl rejected a required option"));
 	}
 	const CURLcode result = curl_easy_perform(curl);
+	if (sink.header_overflowed) {
+		return std::unexpected(Error::invalid_request("Response headers exceeded size limit"));
+	}
 	if (sink.overflowed) {
 		return std::unexpected(
 			Error::invalid_request("Response exceeded ClientConfig::max_response_bytes"));
 	}
 	if (result != CURLE_OK) {
+		if (result == CURLE_UNSUPPORTED_PROTOCOL || result == CURLE_URL_MALFORMAT) {
+			return std::unexpected(Error::invalid_request(curl_easy_strerror(result)));
+		}
 		return std::unexpected(Error::network(curl_easy_strerror(result)));
 	}
 	long status = 0;

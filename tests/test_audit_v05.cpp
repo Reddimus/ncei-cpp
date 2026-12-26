@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <deque>
 #include <gtest/gtest.h>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -498,6 +499,180 @@ TEST(MonitoringAuditTest, LoopbackEndToEndFeeds) {
 	ASSERT_EQ(ice->extent.size(), 1u);
 	EXPECT_EQ(ice->extent[0].period, "2024-09");
 	EXPECT_DOUBLE_EQ(ice->extent[0].value, 4.28);
+}
+
+// --- v0.5.1 audit regressions ---
+
+TEST(DataServiceAuditTest, ParsesLiveNestedSearchResultsAndGeoJsonCoordinates) {
+	const std::string live_body = R"({
+		"count": 2,
+		"results": [
+			{
+				"id": "daily-summaries-latest.tar.gz:USW00013874.csv",
+				"name": "USW00013874.csv",
+				"startDate": "1930-01-01T00:00:00",
+				"endDate": "2026-12-15T23:59:59",
+				"centroid": [-84.44224, 33.62972],
+				"location": {"type": "point", "coordinates": [-84.44224, 33.62972]},
+				"stations": [
+					{"id": "USW00013874", "name": "ATLANTA HARTSFIELD JACKSON INTERNATIONAL AIRPORT, GA US"}
+				]
+			},
+			{
+				"id": "fallback-id",
+				"name": "fallback-name",
+				"startDate": "2000-01-01",
+				"endDate": "2024-12-31",
+				"location": {"type": "polygon", "coordinates": [[[-85.0, 33.0], [-84.0, 34.0]]]}
+			}
+		]
+	})";
+
+	std::vector<DataSearchResult> results;
+	const Result<void> ok = deserialize_data_search_results(live_body, results);
+	ASSERT_TRUE(ok.has_value()) << ok.error().message;
+	ASSERT_EQ(results.size(), 2u);
+
+	EXPECT_EQ(results[0].station_id, "USW00013874");
+	EXPECT_EQ(results[0].station_name, "ATLANTA HARTSFIELD JACKSON INTERNATIONAL AIRPORT, GA US");
+	EXPECT_DOUBLE_EQ(results[0].latitude, 33.62972);
+	EXPECT_DOUBLE_EQ(results[0].longitude, -84.44224);
+	EXPECT_EQ(results[0].min_date, "1930-01-01T00:00:00");
+	EXPECT_EQ(results[0].max_date, "2026-12-15T23:59:59");
+
+	EXPECT_EQ(results[1].station_id, "fallback-id");
+	EXPECT_EQ(results[1].station_name, "fallback-name");
+	EXPECT_DOUBLE_EQ(results[1].latitude, 0.0);
+	EXPECT_DOUBLE_EQ(results[1].longitude, 0.0);
+	EXPECT_EQ(results[1].min_date, "2000-01-01");
+	EXPECT_EQ(results[1].max_date, "2024-12-31");
+
+	// Malformed results preserves existing output on failure.
+	EXPECT_FALSE(deserialize_data_search_results(R"({"results":123})", results).has_value());
+	EXPECT_EQ(results.size(), 2u);
+
+	// Valid numeric-string scalars and nulls still succeed.
+	DataSearchResult numeric_str{};
+	ASSERT_TRUE(deserialize_data_search_result(
+		R"({"id":"ABC","latitude":"35.89","longitude":null,"elevation":"124.4"})", numeric_str));
+	EXPECT_EQ(numeric_str.station_id, "ABC");
+	EXPECT_DOUBLE_EQ(numeric_str.latitude, 35.89);
+	EXPECT_DOUBLE_EQ(numeric_str.longitude, 0.0);
+	EXPECT_DOUBLE_EQ(numeric_str.elevation, 124.4);
+}
+
+TEST(DataServiceAuditTest, RejectsMalformedRecognizedScalarTypesInSearchResults) {
+	DataSearchResult sentinel;
+	sentinel.station_id = "KEEP";
+	sentinel.station_name = "PRESERVED";
+	sentinel.latitude = 12.34;
+	sentinel.longitude = -56.78;
+
+	const char* malformed_items[] = {
+		R"({"id":"ABC","latitude":{},"longitude":-84.44})",
+		R"({"id":"ABC","latitude":"not-a-number","longitude":-84.44})",
+		R"({"id":"ABC","latitude":true,"longitude":-84.44})",
+		R"({"id":{},"name":"X"})",
+		R"({"id":"ABC","name":[]})",
+		R"({"id":"ABC","mindate":123})",
+		R"({"id":"ABC","startDate":{}})",
+		R"({"id":"ABC","elevation":{}})",
+		R"({"id":"ABC","datacoverage":"bad"})",
+		R"({"stations":[{"id":{},"name":"X"}]})",
+		R"({"stations":"not-an-array"})",
+	};
+
+	for (const char* item : malformed_items) {
+		DataSearchResult single = sentinel;
+		const Result<void> single_res = deserialize_data_search_result(item, single);
+		ASSERT_FALSE(single_res.has_value()) << item;
+		EXPECT_EQ(single_res.error().code, ErrorCode::ParseError) << item;
+		EXPECT_EQ(single.station_id, "KEEP") << item;
+		EXPECT_DOUBLE_EQ(single.latitude, 12.34) << item;
+
+		std::vector<DataSearchResult> envelope_out{sentinel};
+		const std::string env_json = std::string(R"({"results":[)") + item + "]}";
+		const Result<void> env_res = deserialize_data_search_results(env_json, envelope_out);
+		ASSERT_FALSE(env_res.has_value()) << env_json;
+		EXPECT_EQ(env_res.error().code, ErrorCode::ParseError) << env_json;
+		ASSERT_EQ(envelope_out.size(), 1u) << env_json;
+		EXPECT_EQ(envelope_out[0].station_id, "KEEP") << env_json;
+		EXPECT_DOUBLE_EQ(envelope_out[0].latitude, 12.34) << env_json;
+	}
+}
+
+TEST(DateRangeAuditTest, ExtremeAddDaysOffsetsDoNotOverflow) {
+	EXPECT_THROW((void)add_days("2024-01-01", std::numeric_limits<std::int32_t>::max()),
+				 std::out_of_range);
+	EXPECT_THROW((void)add_days("1900-01-01", std::numeric_limits<std::int32_t>::min()),
+				 std::out_of_range);
+	EXPECT_THROW((void)add_days("9999-12-31", std::numeric_limits<std::int32_t>::max()),
+				 std::out_of_range);
+	EXPECT_THROW((void)add_days("0001-01-01", std::numeric_limits<std::int32_t>::min()),
+				 std::out_of_range);
+}
+
+TEST(CsvAuditTest, MidFieldQuoteInUnquotedCellDoesNotMergeRows) {
+	const DelimitedParser csv_parser(DelimitedParser::Delimiter::Comma);
+	const std::vector<std::vector<std::string>> rows =
+		csv_parser.parse("DATE,NOTE,VAL\n2024-01-01,5\" gauge,10\n2024-01-02,normal,20\n");
+	ASSERT_EQ(rows.size(), 3u);
+	EXPECT_EQ(rows[1], (std::vector<std::string>{"2024-01-01", "5\" gauge", "10"}));
+	EXPECT_EQ(rows[2], (std::vector<std::string>{"2024-01-02", "normal", "20"}));
+
+	const DelimitedParser ssv_parser(DelimitedParser::Delimiter::Space);
+	const std::vector<std::vector<std::string>> ssv_rows =
+		ssv_parser.parse("A B\n5\"x 1\n6\"y 2\n");
+	ASSERT_EQ(ssv_rows.size(), 3u);
+	EXPECT_EQ(ssv_rows[1], (std::vector<std::string>{"5\"x", "1"}));
+	EXPECT_EQ(ssv_rows[2], (std::vector<std::string>{"6\"y", "2"}));
+}
+
+TEST(SecurityAuditTest, RejectsDotSegmentIdsAndMalformedHeadersOrUrls) {
+	CDOClient::Config cdo_cfg;
+	cdo_cfg.token = "tok";
+	cdo_cfg.http.base_url = "http://127.0.0.1:1";
+	cdo_cfg.rate_limit.daily_limit = 50;
+	CDOClient cdo(std::move(cdo_cfg));
+
+	EXPECT_EQ(cdo.get_dataset(".").error().code, ErrorCode::InvalidRequest);
+	EXPECT_EQ(cdo.get_station("..").error().code, ErrorCode::InvalidRequest);
+	EXPECT_EQ(cdo.daily_requests_remaining(), 50);
+
+	DataServiceClient::Config ds_cfg;
+	ds_cfg.http.base_url = "http://127.0.0.1:1";
+	DataServiceClient ds(std::move(ds_cfg));
+	EXPECT_EQ(ds.get_dataset_metadata(".").error().code, ErrorCode::InvalidRequest);
+	EXPECT_EQ(ds.get_dataset_metadata("..").error().code, ErrorCode::InvalidRequest);
+
+	// Header name whitespace / semicolon / CTL rejection
+	for (const char* bad_name : {"X-Bad;", "X-Bad Name", "X-Bad\tName", "X-Bad\x7f"}) {
+		ClientConfig cfg;
+		cfg.base_url = "http://127.0.0.1:1";
+		cfg.extra_headers = {{bad_name, "value"}};
+		HttpClient http(std::move(cfg));
+		const Result<HttpResponse> res = http.get("/ok");
+		ASSERT_FALSE(res.has_value());
+		EXPECT_EQ(res.error().code, ErrorCode::InvalidRequest);
+	}
+
+	// URL CR/LF control character rejection & non-HTTP protocol fails as InvalidRequest
+	HttpClient http({.base_url = "http://127.0.0.1:1"});
+	EXPECT_EQ(http.get("/ok\r\nInjected: 1").error().code, ErrorCode::InvalidRequest);
+	EXPECT_EQ(http.get("file:///etc/hosts").error().code, ErrorCode::InvalidRequest);
+
+	// Oversized response header block (> 128 KiB) is rejected when max_response_bytes > 0
+	std::string huge_headers;
+	huge_headers.reserve(160 * 1024);
+	const std::string hdr_line = "X-Pad: " + std::string(1000, 'a') + "\r\n";
+	for (int i = 0; i < 150; ++i) {
+		huge_headers += hdr_line;
+	}
+	QueuedLoopbackServer hdr_server({make_http_reply(200, "ok", huge_headers)});
+	HttpClient bounded_http({.base_url = hdr_server.base_url()});
+	const Result<HttpResponse> hdr_res = bounded_http.get("/huge-headers");
+	ASSERT_FALSE(hdr_res.has_value());
+	EXPECT_EQ(hdr_res.error().code, ErrorCode::InvalidRequest);
 }
 
 } // namespace

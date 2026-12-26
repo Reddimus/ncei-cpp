@@ -1,6 +1,11 @@
 {
   "versions": [
     {
+      "version-semver": "0.5.1",
+      "port-version": 0,
+      "path": "$/ports/ncei-cpp"
+    },
+    {
       "version-semver": "0.5.0",
       "port-version": 0,
       "git-tree": "a10bc077316c45b349ca8f940bd90908823ed719"

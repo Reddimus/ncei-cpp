@@ -57,8 +57,9 @@ Result<CDOResponse<T>> fetch_cdo_list(Getter&& get_fn, const std::string& query,
 template <typename T, typename Getter, typename Deserializer>
 Result<T> fetch_cdo_single(Getter&& get_fn, std::string_view base, const std::string& id,
 						   Deserializer&& deserializer) {
-	if (id.empty()) {
-		return std::unexpected(Error::invalid_request("CDO resource ID must not be empty"));
+	if (id.empty() || id == "." || id == "..") {
+		return std::unexpected(
+			Error::invalid_request("CDO resource ID must not be empty or a dot-segment"));
 	}
 	const std::string path = std::string(base) + "/" + detail::encode(id);
 	return detail::parse_http_body<T>(get_fn(path), std::forward<Deserializer>(deserializer));
