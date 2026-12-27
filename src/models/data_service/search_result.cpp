@@ -5,6 +5,7 @@
 
 #include "ncei/models/common.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <glaze/glaze.hpp>
 #include <glaze/json/generic.hpp>
@@ -98,7 +99,7 @@ Result<void> read_location(const glz::generic& location, DataSearchResult& out) 
 		return std::unexpected(Error::parse("Expected object for field 'location'"));
 	}
 	const glz::generic::object_t& obj = location.get_object();
-	const auto type = obj.find("type");
+	const glz::generic::object_t::const_iterator type = obj.find("type");
 	const bool typed = type != obj.end() && !type->second.is_null();
 	if (typed) {
 		if (!type->second.is_string()) {
@@ -108,7 +109,7 @@ Result<void> read_location(const glz::generic& location, DataSearchResult& out) 
 			return {}; // Non-point geometries can still supply a top-level centroid.
 		}
 	}
-	const auto coords = obj.find("coordinates");
+	const glz::generic::object_t::const_iterator coords = obj.find("coordinates");
 	if (!typed) {
 		if (coords == obj.end() || coords->second.is_null()) {
 			return {};
@@ -179,14 +180,14 @@ Result<void> populate_data_search_result(const glz::generic& node, DataSearchRes
 	}
 
 	// Read fallbacks first so a higher-priority field never masks malformed input.
-	const auto location = obj.find("location");
+	const glz::generic::object_t::const_iterator location = obj.find("location");
 	if (location != obj.end() && !location->second.is_null()) {
 		const Result<void> loc = read_location(location->second, parsed);
 		if (!loc) {
 			return loc;
 		}
 	}
-	const auto centroid = obj.find("centroid");
+	const glz::generic::object_t::const_iterator centroid = obj.find("centroid");
 	if (centroid != obj.end() && !centroid->second.is_null() &&
 		!read_geojson_point(centroid->second, parsed)) {
 		return std::unexpected(Error::parse("Expected [longitude, latitude] for centroid"));
@@ -233,7 +234,8 @@ Result<void> populate_data_search_result(const glz::generic& node, DataSearchRes
 Result<void> parse_search_result_array(const glz::generic::array_t& arr,
 									   std::vector<DataSearchResult>& out) {
 	std::vector<DataSearchResult> parsed;
-	parsed.reserve(arr.size());
+	// Allocate beyond the first page only as records pass validation.
+	parsed.reserve(std::min(arr.size(), std::size_t{1024}));
 	for (const glz::generic& item : arr) {
 		DataSearchResult entry;
 		const Result<void> res = populate_data_search_result(item, entry);

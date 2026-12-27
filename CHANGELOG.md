@@ -18,7 +18,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Prevent signed 32-bit integer overflow in `add_days()` for extreme day offsets (`INT32_MIN` / `INT32_MAX`) by performing calendar range checks in 64-bit integer arithmetic before constructing `std::chrono::days`.
 - Keep `DelimitedParser` record splitting consistent with field parsing when an unquoted cell contains a mid-field double-quote character, preventing adjacent CSV/SSV rows from merging.
 - Reject dot-segment resource IDs (`"."`, `".."`) in `CDOClient` single-resource lookups and `DataServiceClient::get_dataset_metadata()` before consuming rate-limit quota or issuing HTTP requests.
-- Enforce RFC 9110 header field-name token validation (`tchar`), header value control-character checks, URL control-character checks, non-retryable `ErrorCode::InvalidRequest` mapping for unsupported/malformed URLs, and a 128 KiB response-header size cap in `HttpClient`.
+- Reject invalid header fields and malformed or unsupported request URLs before retrying.
+  Server-provided redirect failures remain retryable. The 128 KiB response header limit
+  applies even with an unlimited response body.
 - Make `parse_finite_double()` locale-independent on libc++ `< 20` toolchains (macOS AppleClang / Linux Clang + libc++) via `strtod_l` with a C `LC_NUMERIC` locale.
 
 ## [0.5.0] - 2026-12-14

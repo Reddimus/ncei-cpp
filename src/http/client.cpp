@@ -93,7 +93,7 @@ std::size_t header_callback(char* data, std::size_t size, std::size_t count,
 			sink.response.headers.clear();
 			sink.header_bytes = 0;
 		}
-		if (sink.limit > 0 && bytes > kMaxResponseHeaderBytes - sink.header_bytes) {
+		if (bytes > kMaxResponseHeaderBytes - sink.header_bytes) {
 			sink.header_overflowed = true;
 			return 0;
 		}
@@ -259,7 +259,12 @@ Result<HttpResponse> HttpClient::get(std::string_view path) const {
 	}
 	if (result != CURLE_OK) {
 		if (result == CURLE_UNSUPPORTED_PROTOCOL || result == CURLE_URL_MALFORMAT) {
-			return std::unexpected(Error::invalid_request(curl_easy_strerror(result)));
+			// A bad Location came from the server. Keep the original request retryable.
+			long status = 0;
+			if (curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status) != CURLE_OK ||
+				status < 300 || status >= 400) {
+				return std::unexpected(Error::invalid_request(curl_easy_strerror(result)));
+			}
 		}
 		return std::unexpected(Error::network(curl_easy_strerror(result)));
 	}

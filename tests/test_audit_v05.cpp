@@ -515,7 +515,8 @@ TEST(DataServiceAuditTest, ParsesLiveNestedSearchResultsAndGeoJsonCoordinates) {
 				"centroid": [-84.44224, 33.62972],
 				"location": {"type": "point", "coordinates": [-84.44224, 33.62972]},
 				"stations": [
-					{"id": "USW00013874", "name": "ATLANTA HARTSFIELD JACKSON INTERNATIONAL AIRPORT, GA US"}
+					{"id": "USW00013874",
+					 "name": "ATLANTA HARTSFIELD JACKSON INTERNATIONAL AIRPORT, GA US"}
 				]
 			},
 			{
@@ -680,18 +681,26 @@ TEST(SecurityAuditTest, RejectsDotSegmentIdsAndMalformedHeadersOrUrls) {
 	EXPECT_EQ(http.get("/ok\r\nInjected: 1").error().code, ErrorCode::InvalidRequest);
 	EXPECT_EQ(http.get("file:///etc/hosts").error().code, ErrorCode::InvalidRequest);
 
-	// Oversized response header block (> 128 KiB) is rejected when max_response_bytes > 0
+	QueuedLoopbackServer redirect({make_http_reply(302, "", "Location: ftp://127.0.0.1/\r\n")});
+	HttpClient redirected({.base_url = redirect.base_url()});
+	const Result<HttpResponse> res = redirected.get("/redirect");
+	ASSERT_FALSE(res);
+	EXPECT_EQ(res.error().code, ErrorCode::NetworkError);
+
+	// Disabling the body limit leaves the response header limit in force.
 	std::string huge_headers;
 	huge_headers.reserve(160 * 1024);
 	const std::string hdr_line = "X-Pad: " + std::string(1000, 'a') + "\r\n";
 	for (int i = 0; i < 150; ++i) {
 		huge_headers += hdr_line;
 	}
-	QueuedLoopbackServer hdr_server({make_http_reply(200, "ok", huge_headers)});
-	HttpClient bounded_http({.base_url = hdr_server.base_url()});
-	const Result<HttpResponse> hdr_res = bounded_http.get("/huge-headers");
-	ASSERT_FALSE(hdr_res.has_value());
-	EXPECT_EQ(hdr_res.error().code, ErrorCode::InvalidRequest);
+	for (const std::size_t limit : {ClientConfig{}.max_response_bytes, std::size_t{0}}) {
+		QueuedLoopbackServer hdr_server({make_http_reply(200, "ok", huge_headers)});
+		HttpClient bounded_http({.base_url = hdr_server.base_url(), .max_response_bytes = limit});
+		const Result<HttpResponse> hdr_res = bounded_http.get("/huge-headers");
+		ASSERT_FALSE(hdr_res.has_value());
+		EXPECT_EQ(hdr_res.error().code, ErrorCode::InvalidRequest);
+	}
 }
 
 } // namespace

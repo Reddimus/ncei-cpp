@@ -30,7 +30,8 @@ struct ClientConfig {
 	std::chrono::seconds timeout{30};
 	bool verify_ssl{true};
 	std::vector<std::pair<std::string, std::string>> extra_headers{};
-	/// Maximum decompressed body size; 0 disables the limit.
+	/// Maximum decompressed body size. Zero disables the body limit.
+	/// Each response header block is limited to 128 KiB independently.
 	std::size_t max_response_bytes{std::size_t{64} * 1024U * 1024U};
 };
 
