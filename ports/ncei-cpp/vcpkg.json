@@ -1,6 +1,6 @@
 {
   "name": "ncei-cpp",
-  "version-semver": "0.5.0",
+  "version-semver": "0.5.1",
   "description": "C++23 SDK for NOAA NCEI climate data APIs (CDO Web Services v2, Access Data Service, and Climate Monitoring feeds)",
   "homepage": "https://github.com/Reddimus/ncei-cpp",
   "license": "MIT",
