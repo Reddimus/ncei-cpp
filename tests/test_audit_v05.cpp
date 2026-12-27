@@ -559,6 +559,21 @@ TEST(DataServiceAuditTest, ParsesLiveNestedSearchResultsAndGeoJsonCoordinates) {
 	EXPECT_DOUBLE_EQ(numeric_str.latitude, 35.89);
 	EXPECT_DOUBLE_EQ(numeric_str.longitude, 0.0);
 	EXPECT_DOUBLE_EQ(numeric_str.elevation, 124.4);
+
+	// Flat fields win, then the centroid, then the station and point fallbacks.
+	ASSERT_TRUE(deserialize_data_search_result(
+		R"({"latitude":1,"centroid":[2,3],"location":{"type":"Point","coordinates":[4,5]},)"
+		R"("elevation":0,"stations":[{"elevation":7}]})",
+		numeric_str));
+	EXPECT_DOUBLE_EQ(numeric_str.latitude, 1);
+	EXPECT_DOUBLE_EQ(numeric_str.longitude, 2);
+	EXPECT_DOUBLE_EQ(numeric_str.elevation, 0);
+	ASSERT_TRUE(deserialize_data_search_result(
+		R"({"location":{"type":"Point","coordinates":[4,5]},"stations":[{"elevation":"7"}]})",
+		numeric_str));
+	EXPECT_DOUBLE_EQ(numeric_str.longitude, 4);
+	EXPECT_DOUBLE_EQ(numeric_str.latitude, 5);
+	EXPECT_DOUBLE_EQ(numeric_str.elevation, 7);
 }
 
 TEST(DataServiceAuditTest, RejectsMalformedRecognizedScalarTypesInSearchResults) {
@@ -580,6 +595,10 @@ TEST(DataServiceAuditTest, RejectsMalformedRecognizedScalarTypesInSearchResults)
 		R"({"id":"ABC","datacoverage":"bad"})",
 		R"({"stations":[{"id":{},"name":"X"}]})",
 		R"({"stations":"not-an-array"})",
+		R"({"location":{"type":"point","coordinates":[-84.44,{}]}})",
+		R"({"centroid":[1,2],"location":{"type":"Point","coordinates":[3]}})",
+		R"({"latitude":1,"longitude":2,"centroid":[false,3]})",
+		R"({"elevation":0,"stations":[{"elevation":{}}]})",
 	};
 
 	for (const char* item : malformed_items) {

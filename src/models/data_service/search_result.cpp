@@ -84,22 +84,45 @@ Result<bool> read_first_string(const glz::generic::object_t& obj,
 	return found;
 }
 
-bool read_geojson_point(const glz::generic& coords, double& lon, double& lat) {
+bool read_geojson_point(const glz::generic& coords, DataSearchResult& out) {
 	if (!coords.is_array()) {
 		return false;
 	}
 	const glz::generic::array_t& arr = coords.get_array();
-	if (arr.size() < 2) {
-		return false;
+	return arr.size() >= 2 && extract_finite_double(arr[0], out.longitude) &&
+		   extract_finite_double(arr[1], out.latitude);
+}
+
+Result<void> read_location(const glz::generic& location, DataSearchResult& out) {
+	if (!location.is_object()) {
+		return std::unexpected(Error::parse("Expected object for field 'location'"));
 	}
-	double parsed_lon = 0.0;
-	double parsed_lat = 0.0;
-	if (!extract_finite_double(arr[0], parsed_lon) || !extract_finite_double(arr[1], parsed_lat)) {
-		return false;
+	const glz::generic::object_t& obj = location.get_object();
+	const auto type = obj.find("type");
+	const bool typed = type != obj.end() && !type->second.is_null();
+	if (typed) {
+		if (!type->second.is_string()) {
+			return std::unexpected(Error::parse("Expected string for field 'location.type'"));
+		}
+		if (!detail::iequals(type->second.get<std::string>(), "point")) {
+			return {}; // Non-point geometries can still supply a top-level centroid.
+		}
 	}
-	lon = parsed_lon;
-	lat = parsed_lat;
-	return true;
+	const auto coords = obj.find("coordinates");
+	if (!typed) {
+		if (coords == obj.end() || coords->second.is_null()) {
+			return {};
+		}
+		// Older responses can omit the geometry type on polygon arrays.
+		if (coords->second.is_array() && !coords->second.get_array().empty() &&
+			coords->second.get_array().front().is_array()) {
+			return {};
+		}
+	}
+	if (coords == obj.end() || !read_geojson_point(coords->second, out)) {
+		return std::unexpected(Error::parse("Expected [longitude, latitude] for point location"));
+	}
+	return {};
 }
 
 Result<void> populate_data_search_result(const glz::generic& node, DataSearchResult& out) {
@@ -155,6 +178,19 @@ Result<void> populate_data_search_result(const glz::generic& node, DataSearchRes
 		parsed.station_name = std::move(top_name);
 	}
 
+	// Read fallbacks first so a higher-priority field never masks malformed input.
+	const auto location = obj.find("location");
+	if (location != obj.end() && !location->second.is_null()) {
+		const Result<void> loc = read_location(location->second, parsed);
+		if (!loc) {
+			return loc;
+		}
+	}
+	const auto centroid = obj.find("centroid");
+	if (centroid != obj.end() && !centroid->second.is_null() &&
+		!read_geojson_point(centroid->second, parsed)) {
+		return std::unexpected(Error::parse("Expected [longitude, latitude] for centroid"));
+	}
 	const Result<bool> has_lat = read_first_double(obj, {"latitude", "lat"}, parsed.latitude);
 	if (!has_lat) {
 		return std::unexpected(has_lat.error());
@@ -163,45 +199,17 @@ Result<void> populate_data_search_result(const glz::generic& node, DataSearchRes
 	if (!has_lon) {
 		return std::unexpected(has_lon.error());
 	}
-	if (!*has_lat || !*has_lon) {
-		double geo_lon = 0.0;
-		double geo_lat = 0.0;
-		bool found_point = false;
-		const glz::generic::object_t::const_iterator centroid_it = obj.find("centroid");
-		if (centroid_it != obj.end()) {
-			found_point = read_geojson_point(centroid_it->second, geo_lon, geo_lat);
-		}
-		if (!found_point) {
-			const glz::generic::object_t::const_iterator loc_it = obj.find("location");
-			if (loc_it != obj.end() && loc_it->second.is_object()) {
-				const glz::generic::object_t& loc_obj = loc_it->second.get_object();
-				const glz::generic::object_t::const_iterator coords_it =
-					loc_obj.find("coordinates");
-				if (coords_it != loc_obj.end()) {
-					found_point = read_geojson_point(coords_it->second, geo_lon, geo_lat);
-				}
-			}
-		}
-		if (found_point) {
-			if (!*has_lon) {
-				parsed.longitude = geo_lon;
-			}
-			if (!*has_lat) {
-				parsed.latitude = geo_lat;
-			}
-		}
-	}
 
-	const Result<bool> has_elev = read_first_double(obj, {"elevation"}, parsed.elevation);
-	if (!has_elev) {
-		return std::unexpected(has_elev.error());
-	}
-	if (!*has_elev && first_station != nullptr) {
+	if (first_station != nullptr) {
 		const Result<bool> st_elev =
 			read_first_double(*first_station, {"elevation"}, parsed.elevation);
 		if (!st_elev) {
 			return std::unexpected(st_elev.error());
 		}
+	}
+	const Result<bool> has_elev = read_first_double(obj, {"elevation"}, parsed.elevation);
+	if (!has_elev) {
+		return std::unexpected(has_elev.error());
 	}
 
 	const Result<bool> min_ok = read_first_string(obj, {"mindate", "startDate"}, parsed.min_date);
