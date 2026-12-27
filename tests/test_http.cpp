@@ -88,7 +88,7 @@ struct RecordedRequest {
 };
 
 /// Accepts connections on 127.0.0.1, records each request, and replies with a
-/// fixed response, or never replies when `response` is empty.
+/// fixed response.
 class LoopbackServer {
 public:
 	explicit LoopbackServer(std::string response) : response_(std::move(response)) {
@@ -98,13 +98,16 @@ public:
 		address.sin_family = AF_INET;
 		address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 		address.sin_port = 0;
+		AddressLength length = sizeof(address);
 		if (listener_ == kInvalidSocket ||
 			::bind(listener_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 ||
-			::listen(listener_, 8) != 0) {
-			return;
+			::listen(listener_, 8) != 0 ||
+			::getsockname(listener_, reinterpret_cast<sockaddr*>(&address), &length) != 0) {
+			if (listener_ != kInvalidSocket) {
+				close_socket(listener_);
+			}
+			throw std::runtime_error("Could not start the HTTP loopback server");
 		}
-		AddressLength length = sizeof(address);
-		::getsockname(listener_, reinterpret_cast<sockaddr*>(&address), &length);
 		port_ = ntohs(address.sin_port);
 		thread_ = std::thread([this] { serve(); });
 	}
@@ -130,6 +133,11 @@ public:
 	[[nodiscard]] RecordedRequest last() const {
 		const std::scoped_lock lock(mutex_);
 		return requests_.empty() ? RecordedRequest{} : requests_.back();
+	}
+
+	[[nodiscard]] std::size_t request_count() const {
+		const std::scoped_lock lock(mutex_);
+		return requests_.size();
 	}
 
 private:
@@ -195,12 +203,6 @@ private:
 			requests_.push_back(request);
 		}
 
-		if (response_.empty()) {
-			while (!stopping_) {
-				std::this_thread::sleep_for(10ms);
-			}
-			return;
-		}
 #ifdef SO_NOSIGPIPE
 		const int no_sigpipe = 1;
 		(void)::setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &no_sigpipe, sizeof(no_sigpipe));
@@ -296,14 +298,17 @@ TEST(CdoClient, EveryRetryConsumesDailyQuota) {
 	ASSERT_FALSE(result);
 	EXPECT_EQ(result.error().code, ncei::ErrorCode::QuotaExceeded);
 	EXPECT_EQ(client.daily_requests_remaining(), 0);
+	EXPECT_EQ(server.request_count(), 2u);
 }
 TEST(HttpClient, RejectsHeaderInjection) {
+	LoopbackServer server(http_response(200, "{}"));
 	ncei::ClientConfig config;
-	config.base_url = "http://127.0.0.1:1";
+	config.base_url = server.base_url();
 	config.extra_headers = {{"token", "abc\r\nInjected: yes"}};
 	ncei::HttpClient client(config);
 	const ncei::Result<ncei::HttpResponse> result = client.get("/data");
 	ASSERT_FALSE(result);
 	EXPECT_EQ(result.error().code, ncei::ErrorCode::InvalidRequest);
+	EXPECT_EQ(server.request_count(), 0u);
 }
 } // namespace

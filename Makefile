@@ -33,7 +33,7 @@ debug:
 
 # Run tests
 test: build
-	@cd $(BUILD_DIR) && ctest --output-on-failure
+	@cd $(BUILD_DIR) && ctest --output-on-failure --no-tests=error --parallel $(NPROC)
 
 # Run linting (clang-format check + explicit local type audit)
 lint:
@@ -74,7 +74,7 @@ coverage:
 	@mkdir -p build-coverage
 	@cd build-coverage && $(CMAKE) .. -DCMAKE_BUILD_TYPE=Debug -DNCEI_ENABLE_COVERAGE=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 	@$(CMAKE) --build build-coverage -j$(NPROC)
-	@cd build-coverage && ctest --output-on-failure
+	@cd build-coverage && ctest --output-on-failure --no-tests=error
 	@lcov --capture --directory build-coverage --output-file build-coverage/coverage.info --ignore-errors mismatch
 	@lcov --remove build-coverage/coverage.info '/usr/*' '*/build-coverage/_deps/*' --output-file build-coverage/coverage_filtered.info --ignore-errors unused
 	@genhtml build-coverage/coverage_filtered.info --output-directory build-coverage/coverage-report

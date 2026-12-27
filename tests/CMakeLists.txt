@@ -21,7 +21,7 @@ add_executable(ncei_tests
 )
 target_link_libraries(ncei_tests PRIVATE
     ncei_core ncei_http ncei_models ncei_cdo ncei_data
-    GTest::gtest_main GTest::gmock
+    GTest::gtest_main
 )
 target_include_directories(ncei_tests SYSTEM PRIVATE ${glaze_SOURCE_DIR}/include)
 target_compile_definitions(ncei_tests PRIVATE
@@ -58,7 +58,8 @@ if(NCEI_ENABLE_SANITIZERS OR NCEI_ENABLE_THREAD_SANITIZER OR NCEI_ENABLE_COVERAG
 else()
     add_test(NAME ncei_parse_benchmark COMMAND ncei_parse_benchmark $<$<CONFIG:Debug>:--no-timing>)
 endif()
-set_tests_properties(ncei_parse_benchmark PROPERTIES TIMEOUT 30)
+# Keep the throughput measurement free of competing test processes.
+set_tests_properties(ncei_parse_benchmark PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
 
 if(WIN32)
     target_link_libraries(ncei_tests PRIVATE ws2_32)

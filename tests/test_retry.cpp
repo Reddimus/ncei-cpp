@@ -1,5 +1,6 @@
 #include "ncei/retry.hpp"
 
+#include <cstdint>
 #include <gtest/gtest.h>
 
 namespace ncei {
@@ -17,40 +18,16 @@ TEST(RetryPolicyTest, Defaults) {
 	EXPECT_TRUE(policy.retry_on_server_error);
 }
 
-TEST(ShouldRetryResponseTest, RetryOn429) {
-	RetryPolicy policy;
-	HttpResponse response{429, "", {}};
-	EXPECT_TRUE(should_retry(response, policy));
-}
-
-TEST(ShouldRetryResponseTest, RetryOn500) {
-	RetryPolicy policy;
-	HttpResponse response{500, "", {}};
-	EXPECT_TRUE(should_retry(response, policy));
-}
-
-TEST(ShouldRetryResponseTest, RetryOn503) {
-	RetryPolicy policy;
-	HttpResponse response{503, "", {}};
-	EXPECT_TRUE(should_retry(response, policy));
-}
-
-TEST(ShouldRetryResponseTest, NoRetryOn200) {
-	RetryPolicy policy;
-	HttpResponse response{200, "", {}};
-	EXPECT_FALSE(should_retry(response, policy));
-}
-
-TEST(ShouldRetryResponseTest, NoRetryOn404) {
-	RetryPolicy policy;
-	HttpResponse response{404, "", {}};
-	EXPECT_FALSE(should_retry(response, policy));
-}
-
-TEST(ShouldRetryResponseTest, NoRetryOn400) {
-	RetryPolicy policy;
-	HttpResponse response{400, "", {}};
-	EXPECT_FALSE(should_retry(response, policy));
+TEST(ShouldRetryResponseTest, DefaultPolicyCoversRateLimitsAndServerErrors) {
+	const RetryPolicy policy;
+	constexpr std::int16_t retryable[] = {429, 500, 503, 599};
+	constexpr std::int16_t non_retryable[] = {200, 400, 404, 499, 600};
+	for (const std::int16_t status : retryable) {
+		EXPECT_TRUE(should_retry(HttpResponse{status, "", {}}, policy)) << status;
+	}
+	for (const std::int16_t status : non_retryable) {
+		EXPECT_FALSE(should_retry(HttpResponse{status, "", {}}, policy)) << status;
+	}
 }
 
 TEST(ShouldRetryResponseTest, NoRetryWhenRateLimitDisabled) {
@@ -84,13 +61,6 @@ TEST(ShouldRetryErrorTest, NoRetryWhenDisabled) {
 	policy.retry_on_network_error = false;
 	Error err = Error::network("timeout");
 	EXPECT_FALSE(should_retry(err, policy));
-}
-
-TEST(CalculateRetryDelayTest, FirstAttempt) {
-	RetryPolicy policy;
-	policy.jitter_factor = 0; // No jitter for deterministic test
-	std::chrono::milliseconds delay = calculate_retry_delay(1, policy);
-	EXPECT_EQ(delay, std::chrono::milliseconds(200));
 }
 
 TEST(CalculateRetryDelayTest, ExponentialBackoff) {
