@@ -53,13 +53,17 @@ target_link_libraries(ncei_parse_benchmark PRIVATE
 )
 target_include_directories(ncei_parse_benchmark SYSTEM PRIVATE ${glaze_SOURCE_DIR}/include)
 ncei_apply_warnings(ncei_parse_benchmark)
-if(NCEI_ENABLE_SANITIZERS OR NCEI_ENABLE_THREAD_SANITIZER OR NCEI_ENABLE_COVERAGE)
+# Keep hardware-dependent limits opt-in for local CTest runs. Release CI
+# enables them explicitly. The standalone benchmark always times by default.
+option(NCEI_CHECK_PARSE_TIMING "Enforce the parser time limit in Release tests" OFF)
+if(NOT NCEI_CHECK_PARSE_TIMING OR NCEI_ENABLE_SANITIZERS OR NCEI_ENABLE_THREAD_SANITIZER
+   OR NCEI_ENABLE_COVERAGE)
     add_test(NAME ncei_parse_benchmark COMMAND ncei_parse_benchmark --no-timing)
 else()
     add_test(NAME ncei_parse_benchmark COMMAND ncei_parse_benchmark $<$<CONFIG:Debug>:--no-timing>)
+    set_tests_properties(ncei_parse_benchmark PROPERTIES RUN_SERIAL TRUE)
 endif()
-# Keep the throughput measurement free of competing test processes.
-set_tests_properties(ncei_parse_benchmark PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
+set_tests_properties(ncei_parse_benchmark PROPERTIES TIMEOUT 30)
 
 if(WIN32)
     target_link_libraries(ncei_tests PRIVATE ws2_32)

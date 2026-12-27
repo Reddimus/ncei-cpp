@@ -33,9 +33,12 @@ jobs:
         uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af
         with:
           key: ${{ github.job }}-${{ runner.arch }}
+          max-size: 64M
+          # PRs can restore main's cache without saving a copy on each update.
+          save: ${{ github.event_name == 'push' }}
 
       - name: Build and test
-        run: make test CMAKE_ARGS="-DNCEI_WARNINGS_AS_ERRORS=ON -DNCEI_BUILD_BENCHMARKS=ON"
+        run: make test CMAKE_ARGS="-DNCEI_WARNINGS_AS_ERRORS=ON -DNCEI_CHECK_PARSE_TIMING=ON -DNCEI_BUILD_BENCHMARKS=ON"
 
       - name: Benchmark dry-run
         run: ./build/benchmarks/ncei_benchmarks --benchmark_dry_run=true
@@ -193,7 +196,7 @@ jobs:
       - *ccache
 
       - name: Build and test
-        run: make test CMAKE_ARGS="-DNCEI_WARNINGS_AS_ERRORS=ON"
+        run: make test CMAKE_ARGS="-DNCEI_WARNINGS_AS_ERRORS=ON -DNCEI_CHECK_PARSE_TIMING=ON"
 
   build-macos:
     runs-on: macos-latest
@@ -210,7 +213,7 @@ jobs:
       - *ccache
 
       - name: Build and test
-        run: make test CMAKE_ARGS="-DNCEI_WARNINGS_AS_ERRORS=ON -DNCEI_BUILD_BENCHMARKS=ON"
+        run: make test CMAKE_ARGS="-DNCEI_WARNINGS_AS_ERRORS=ON -DNCEI_CHECK_PARSE_TIMING=ON -DNCEI_BUILD_BENCHMARKS=ON"
 
       - name: Benchmark dry-run
         run: ./build/benchmarks/ncei_benchmarks --benchmark_dry_run=true
@@ -266,6 +269,7 @@ jobs:
             "-DCMAKE_TOOLCHAIN_FILE=$env:CMAKE_TOOLCHAIN_FILE" `
             "-DVCPKG_TARGET_TRIPLET=$env:VCPKG_TARGET_TRIPLET" `
             -DCMAKE_CXX_FLAGS_INIT=/MP2 `
+            -DNCEI_CHECK_PARSE_TIMING=ON `
             -DNCEI_WARNINGS_AS_ERRORS=ON
           cmake --build build --config Release --parallel 2
 
