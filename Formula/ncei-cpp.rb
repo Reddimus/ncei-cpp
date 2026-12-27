@@ -1,8 +1,8 @@
 class NceiCpp < Formula
   desc "C++23 SDK for NOAA NCEI climate data APIs"
   homepage "https://github.com/Reddimus/ncei-cpp"
-  url "https://github.com/Reddimus/ncei-cpp/archive/refs/tags/v0.5.0.tar.gz"
-  sha256 "4a29ca92e2c4768e166d01b47cb5377df2f4a3e322b1b046672592006a33583e"
+  url "https://github.com/Reddimus/ncei-cpp/archive/refs/tags/v0.5.1.tar.gz"
+  sha256 "777b9ba819c717ffe25170dc48091c877edac7e7a84b49c1ceec565704c837a7"
   license "MIT"
   head "https://github.com/Reddimus/ncei-cpp.git", branch: "main"
 
