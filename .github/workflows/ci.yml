@@ -261,11 +261,13 @@ jobs:
       - name: Build
         shell: pwsh
         run: |
+          # MSBuild schedules projects. Let MSVC compile two files per project.
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release `
             "-DCMAKE_TOOLCHAIN_FILE=$env:CMAKE_TOOLCHAIN_FILE" `
             "-DVCPKG_TARGET_TRIPLET=$env:VCPKG_TARGET_TRIPLET" `
+            -DCMAKE_CXX_FLAGS_INIT=/MP2 `
             -DNCEI_WARNINGS_AS_ERRORS=ON
-          cmake --build build --config Release -j
+          cmake --build build --config Release --parallel 2
 
       - name: Test
         shell: pwsh
