@@ -23,6 +23,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   applies even with an unlimited response body.
 - Make `parse_finite_double()` locale-independent on libc++ `< 20` toolchains (macOS AppleClang / Linux Clang + libc++) via `strtod_l` with a C `LC_NUMERIC` locale.
 
+### Documentation
+
+- Add separate build and test instructions for native Windows 11 x64 and
+  Ubuntu 24.04 or 26.04 on WSL 2 in `CONTRIBUTING.md`.
+
 ## [0.5.0] - 2026-12-14
 
 ### Added
