@@ -256,6 +256,7 @@ make format                                         # Format C++ sources in plac
 | `NCEI_BUILD_TESTS` | `ON` (top-level) | Build unit, property-based, and corpus-replay tests |
 | `NCEI_BUILD_EXAMPLES` | `ON` (top-level) | Build example programs |
 | `NCEI_BUILD_BENCHMARKS` | `OFF` | Build opt-in Google Benchmark suite (`benchmarks/`) |
+| `NCEI_CHECK_PARSE_TIMING` | `OFF` | Enforce the parser time limit in Release CTest runs. CI enables this. `make bench` checks timing independently. |
 | `NCEI_BUILD_FUZZERS` | `OFF` | Build LLVM Clang `libFuzzer` targets (`tests/fuzz/`); disables install targets |
 | `NCEI_ENABLE_LTO` | `ON` (top-level) | Enable interprocedural optimization for Release builds |
 | `NCEI_NATIVE_ARCH` | `OFF` | Pass `-march=native` on Release builds |

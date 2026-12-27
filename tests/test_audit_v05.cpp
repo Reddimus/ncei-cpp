@@ -87,13 +87,16 @@ public:
 		addr.sin_family = AF_INET;
 		addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 		addr.sin_port = 0;
+		AuditAddrLen len = sizeof(addr);
 		if (listener_ == kInvalidAuditSocket ||
 			::bind(listener_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
-			::listen(listener_, 8) != 0) {
-			return;
+			::listen(listener_, 8) != 0 ||
+			::getsockname(listener_, reinterpret_cast<sockaddr*>(&addr), &len) != 0) {
+			if (listener_ != kInvalidAuditSocket) {
+				close_audit_socket(listener_);
+			}
+			throw std::runtime_error("Could not start the HTTP loopback server");
 		}
-		AuditAddrLen len = sizeof(addr);
-		::getsockname(listener_, reinterpret_cast<sockaddr*>(&addr), &len);
 		port_ = ntohs(addr.sin_port);
 		worker_ = std::thread([this] { serve(); });
 	}
@@ -341,9 +344,10 @@ TEST(RetryAfterAuditTest, DistinguishesDailyQuotaFromBurstRateLimit) {
 // --- CDOClient bounds & pagination audit ---
 
 TEST(CdoAuditTest, RejectsInvalidLimitOffsetAndEmptyIdsWithoutSpendingQuota) {
+	QueuedLoopbackServer server({make_http_reply(404, "{}")});
 	CDOClient::Config cfg;
 	cfg.token = "tok";
-	cfg.http.base_url = "http://127.0.0.1:1";
+	cfg.http.base_url = server.base_url();
 	cfg.rate_limit.daily_limit = 50;
 	CDOClient client(std::move(cfg));
 
@@ -368,6 +372,7 @@ TEST(CdoAuditTest, RejectsInvalidLimitOffsetAndEmptyIdsWithoutSpendingQuota) {
 	EXPECT_EQ(client.get_data_all(empty_ds).error().code, ErrorCode::InvalidRequest);
 
 	EXPECT_EQ(client.daily_requests_remaining(), 50);
+	EXPECT_TRUE(server.targets().empty());
 }
 
 TEST(CdoAuditTest, MultiPageGetDataAllAndNonProgressGuard) {
@@ -649,9 +654,10 @@ TEST(CsvAuditTest, MidFieldQuoteInUnquotedCellDoesNotMergeRows) {
 }
 
 TEST(SecurityAuditTest, RejectsDotSegmentIdsAndMalformedHeadersOrUrls) {
+	QueuedLoopbackServer server({make_http_reply(404, "{}")});
 	CDOClient::Config cdo_cfg;
 	cdo_cfg.token = "tok";
-	cdo_cfg.http.base_url = "http://127.0.0.1:1";
+	cdo_cfg.http.base_url = server.base_url();
 	cdo_cfg.rate_limit.daily_limit = 50;
 	CDOClient cdo(std::move(cdo_cfg));
 
@@ -660,7 +666,7 @@ TEST(SecurityAuditTest, RejectsDotSegmentIdsAndMalformedHeadersOrUrls) {
 	EXPECT_EQ(cdo.daily_requests_remaining(), 50);
 
 	DataServiceClient::Config ds_cfg;
-	ds_cfg.http.base_url = "http://127.0.0.1:1";
+	ds_cfg.http.base_url = server.base_url();
 	DataServiceClient ds(std::move(ds_cfg));
 	EXPECT_EQ(ds.get_dataset_metadata(".").error().code, ErrorCode::InvalidRequest);
 	EXPECT_EQ(ds.get_dataset_metadata("..").error().code, ErrorCode::InvalidRequest);
@@ -668,7 +674,7 @@ TEST(SecurityAuditTest, RejectsDotSegmentIdsAndMalformedHeadersOrUrls) {
 	// Header name whitespace / semicolon / CTL rejection
 	for (const char* bad_name : {"X-Bad;", "X-Bad Name", "X-Bad\tName", "X-Bad\x7f"}) {
 		ClientConfig cfg;
-		cfg.base_url = "http://127.0.0.1:1";
+		cfg.base_url = server.base_url();
 		cfg.extra_headers = {{bad_name, "value"}};
 		HttpClient http(std::move(cfg));
 		const Result<HttpResponse> res = http.get("/ok");
@@ -677,9 +683,10 @@ TEST(SecurityAuditTest, RejectsDotSegmentIdsAndMalformedHeadersOrUrls) {
 	}
 
 	// URL CR/LF control character rejection & non-HTTP protocol fails as InvalidRequest
-	HttpClient http({.base_url = "http://127.0.0.1:1"});
+	HttpClient http({.base_url = server.base_url()});
 	EXPECT_EQ(http.get("/ok\r\nInjected: 1").error().code, ErrorCode::InvalidRequest);
 	EXPECT_EQ(http.get("file:///etc/hosts").error().code, ErrorCode::InvalidRequest);
+	EXPECT_TRUE(server.targets().empty());
 
 	QueuedLoopbackServer redirect({make_http_reply(302, "", "Location: ftp://127.0.0.1/\r\n")});
 	HttpClient redirected({.base_url = redirect.base_url()});

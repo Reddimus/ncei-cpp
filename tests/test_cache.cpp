@@ -1,33 +1,24 @@
 #include "ncei/cache.hpp"
 
+#include <chrono>
 #include <gtest/gtest.h>
-#include <thread>
 
 namespace ncei {
 namespace {
 
-TEST(LruCacheTest, PutAndGet) {
+TEST(LruCacheTest, InsertAndUpdateKeepOneEntryPerKey) {
 	LruCache<std::string, int> cache;
-	cache.put("a", 1);
-	std::optional<int> val = cache.get("a");
-	ASSERT_TRUE(val.has_value());
-	EXPECT_EQ(*val, 1);
-}
+	EXPECT_EQ(cache.size(), 0u);
+	EXPECT_FALSE(cache.get("a").has_value());
 
-TEST(LruCacheTest, MissReturnsNullopt) {
-	LruCache<std::string, int> cache;
-	std::optional<int> val = cache.get("nonexistent");
-	EXPECT_FALSE(val.has_value());
-}
-
-TEST(LruCacheTest, UpdateExisting) {
-	LruCache<std::string, int> cache;
 	cache.put("a", 1);
+	EXPECT_EQ(cache.get("a"), 1);
+	EXPECT_EQ(cache.size(), 1u);
 	cache.put("a", 2);
-	std::optional<int> val = cache.get("a");
-	ASSERT_TRUE(val.has_value());
-	EXPECT_EQ(*val, 2);
-	EXPECT_EQ(cache.size(), 1);
+	EXPECT_EQ(cache.get("a"), 2);
+	EXPECT_EQ(cache.size(), 1u);
+	cache.put("b", 3);
+	EXPECT_EQ(cache.size(), 2u);
 }
 
 TEST(LruCacheTest, EvictsLeastRecentlyUsed) {
@@ -51,13 +42,13 @@ TEST(LruCacheTest, GetRefreshesOrder) {
 	EXPECT_TRUE(cache.get("c").has_value());
 }
 
-TEST(LruCacheTest, TTLExpiry) {
-	LruCache<std::string, int> cache(
-		{.max_entries = 100, .ttl = std::chrono::seconds(0)}); // Immediate expiry
-	cache.put("a", 1);
-	std::this_thread::sleep_for(std::chrono::milliseconds(10));
-	std::optional<int> val = cache.get("a");
-	EXPECT_FALSE(val.has_value());
+TEST(LruCacheTest, NonPositiveTtlDisablesInsertion) {
+	for (const std::chrono::seconds ttl : {std::chrono::seconds{0}, std::chrono::seconds{-1}}) {
+		LruCache<std::string, int> cache({.ttl = ttl});
+		cache.put("a", 1);
+		EXPECT_EQ(cache.size(), 0u) << ttl.count();
+		EXPECT_FALSE(cache.get("a").has_value());
+	}
 }
 
 TEST(LruCacheTest, Invalidate) {
@@ -81,15 +72,6 @@ TEST(LruCacheTest, Clear) {
 	cache.clear();
 	EXPECT_EQ(cache.size(), 0);
 	EXPECT_FALSE(cache.get("a").has_value());
-}
-
-TEST(LruCacheTest, Size) {
-	LruCache<std::string, int> cache;
-	EXPECT_EQ(cache.size(), 0);
-	cache.put("a", 1);
-	EXPECT_EQ(cache.size(), 1);
-	cache.put("b", 2);
-	EXPECT_EQ(cache.size(), 2);
 }
 
 TEST(CoordinateKeyTest, Equality) {

@@ -27,6 +27,7 @@
 #include <chrono>
 #include <cstdio>
 #include <string>
+#include <string_view>
 
 namespace {
 
@@ -58,11 +59,13 @@ std::string make_payload() {
 } // namespace
 
 int main(int argc, char** argv) {
+	const bool check_timing = argc < 2 || std::string_view(argv[1]) != "--no-timing";
 	const std::string payload = make_payload();
-	constexpr int kIterations = 1000;
+	// Untimed checks validate the same payload without repeating the full benchmark.
+	const int kIterations = check_timing ? 1000 : 10;
 
 	// Warmup — let the allocator and CPU settle.
-	for (int i = 0; i < 50; ++i) {
+	for (int i = 0; check_timing && i < 50; ++i) {
 		ncei::CDOResponse<ncei::CDOStation> warm;
 		(void)ncei::deserialize_cdo_list(payload, warm);
 	}
@@ -97,9 +100,9 @@ int main(int argc, char** argv) {
 	// Regression guard: at migration time, Glaze parsed this payload at
 	// ~32-40 us/op on x86_64-v3. Set the cap at 200 us/op — that's still
 	// faster than the nlohmann baseline (~360-590 us/op) and leaves a
-	// healthy slack window for slower CI runners and Debug builds.
+	// healthy slack window for slower CI runners.
 	constexpr double kMaxUsPerOp = 200.0;
-	if (!(argc == 2 && std::string_view(argv[1]) == "--no-timing") && us_per_op > kMaxUsPerOp) {
+	if (check_timing && us_per_op > kMaxUsPerOp) {
 		std::fprintf(stderr, "REGRESSION: %.3f us/op exceeds cap of %.0f us/op\n", us_per_op,
 					 kMaxUsPerOp);
 		return 1;

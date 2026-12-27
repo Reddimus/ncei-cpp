@@ -9,9 +9,16 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build-linux:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env: &compiler-env
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -22,13 +29,25 @@ jobs:
             build-essential cmake ninja-build pkg-config clang-format \
             libcurl4-openssl-dev
 
+      - &ccache
+        uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af
+        with:
+          key: ${{ github.job }}-${{ runner.arch }}
+          max-size: 64M
+          # PRs can restore main's cache without saving a copy on each update.
+          save: ${{ github.event_name == 'push' }}
+
       - name: Build and test
-        run: make test CMAKE_ARGS="-DNCEI_WARNINGS_AS_ERRORS=ON -DNCEI_BUILD_BENCHMARKS=ON"
+        run: make test CMAKE_ARGS="-DNCEI_WARNINGS_AS_ERRORS=ON -DNCEI_CHECK_PARSE_TIMING=ON -DNCEI_BUILD_BENCHMARKS=ON"
 
       - name: Benchmark dry-run
         run: ./build/benchmarks/ncei_benchmarks --benchmark_dry_run=true
 
       - name: Consumer builds
+        env: &consumer-env
+          # Normalize the random build directory in compiler cache keys.
+          TMPDIR: ${{ runner.temp }}
+          CCACHE_BASEDIR: ${{ runner.temp }}
         run: make consumers
 
       - name: Hook installer test
@@ -39,6 +58,8 @@ jobs:
 
   build-linux-sanitizers:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env: *compiler-env
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -47,6 +68,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake ninja-build pkg-config libcurl4-openssl-dev
+
+      - *ccache
 
       - name: Build and test (ASan + UBSan)
         env:
@@ -56,13 +79,16 @@ jobs:
           cmake -S . -B build-asan -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug \
             -DNCEI_ENABLE_SANITIZERS=ON \
+            -DNCEI_BUILD_EXAMPLES=OFF \
             -DNCEI_ENABLE_LTO=OFF \
             -DNCEI_WARNINGS_AS_ERRORS=ON
           cmake --build build-asan -j
-          ctest --test-dir build-asan --output-on-failure
+          ctest --test-dir build-asan --output-on-failure --no-tests=error --parallel 4
 
   build-linux-tsan:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env: *compiler-env
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -72,6 +98,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake ninja-build pkg-config libcurl4-openssl-dev
 
+      - *ccache
+
       - name: Build and test (TSan)
         env:
           TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
@@ -79,13 +107,16 @@ jobs:
           cmake -S . -B build-tsan -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug \
             -DNCEI_ENABLE_THREAD_SANITIZER=ON \
+            -DNCEI_BUILD_EXAMPLES=OFF \
             -DNCEI_ENABLE_LTO=OFF \
             -DNCEI_WARNINGS_AS_ERRORS=ON
           cmake --build build-tsan -j
-          ctest --test-dir build-tsan --output-on-failure
+          ctest --test-dir build-tsan --output-on-failure --no-tests=error --parallel 4
 
   build-linux-clang19:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env: *compiler-env
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -94,6 +125,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             clang-19 libclang-rt-19-dev cmake ninja-build pkg-config libcurl4-openssl-dev
+
+      - *ccache
 
       - name: Build libFuzzer targets
         run: |
@@ -119,6 +152,7 @@ jobs:
 
   clang-tidy:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -143,10 +177,13 @@ jobs:
 
       - name: Run clang-tidy
         run: |
-          find src -name '*.cpp' | sort | xargs clang-tidy-18 -p build-tidy --warnings-as-errors='*' --quiet
+          find src -name '*.cpp' -print0 | xargs -0 -n 1 -P 4 \
+            clang-tidy-18 -p build-tidy --warnings-as-errors='*' --quiet
 
   build-linux-arm64:
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env: *compiler-env
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -156,11 +193,15 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake ninja-build pkg-config libcurl4-openssl-dev
 
+      - *ccache
+
       - name: Build and test
-        run: make test CMAKE_ARGS="-DNCEI_WARNINGS_AS_ERRORS=ON"
+        run: make test CMAKE_ARGS="-DNCEI_WARNINGS_AS_ERRORS=ON -DNCEI_CHECK_PARSE_TIMING=ON"
 
   build-macos:
     runs-on: macos-latest
+    timeout-minutes: 30
+    env: *compiler-env
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -169,13 +210,16 @@ jobs:
           brew install pkg-config curl clang-format
           echo "CMAKE_PREFIX_PATH=$(brew --prefix curl)" >> "$GITHUB_ENV"
 
+      - *ccache
+
       - name: Build and test
-        run: make test CMAKE_ARGS="-DNCEI_WARNINGS_AS_ERRORS=ON -DNCEI_BUILD_BENCHMARKS=ON"
+        run: make test CMAKE_ARGS="-DNCEI_WARNINGS_AS_ERRORS=ON -DNCEI_CHECK_PARSE_TIMING=ON -DNCEI_BUILD_BENCHMARKS=ON"
 
       - name: Benchmark dry-run
         run: ./build/benchmarks/ncei_benchmarks --benchmark_dry_run=true
 
       - name: Consumer builds
+        env: *consumer-env
         run: make consumers
 
       - name: Lint
@@ -183,13 +227,29 @@ jobs:
 
   build-windows:
     runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}\.vcpkg-cache,readwrite
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      # A runner image update can change the compiler ABI. Let vcpkg reuse
+      # compatible binaries and save newly built packages under the new key.
+      - name: Read the runner image version
+        id: image
+        shell: pwsh
+        run: '"version=$env:ImageVersion" >> $env:GITHUB_OUTPUT'
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .vcpkg-cache
+          key: vcpkg-${{ runner.arch }}-windows-${{ steps.image.outputs.version }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: vcpkg-${{ runner.arch }}-windows-
 
       - name: Checkout vcpkg baseline and bootstrap
         shell: pwsh
         run: |
           $manifest = Get-Content -Raw -Path vcpkg.json | ConvertFrom-Json
+          New-Item -ItemType Directory -Force .vcpkg-cache | Out-Null
           $baseline = $manifest.'builtin-baseline'
           $vcpkgDir = Join-Path $env:RUNNER_TEMP "vcpkg"
           git init $vcpkgDir
@@ -204,18 +264,22 @@ jobs:
       - name: Build
         shell: pwsh
         run: |
+          # MSBuild schedules projects. Let MSVC compile two files per project.
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release `
             "-DCMAKE_TOOLCHAIN_FILE=$env:CMAKE_TOOLCHAIN_FILE" `
             "-DVCPKG_TARGET_TRIPLET=$env:VCPKG_TARGET_TRIPLET" `
+            -DCMAKE_CXX_FLAGS_INIT=/MP2 `
+            -DNCEI_CHECK_PARSE_TIMING=ON `
             -DNCEI_WARNINGS_AS_ERRORS=ON
-          cmake --build build --config Release -j
+          cmake --build build --config Release --parallel 2
 
       - name: Test
         shell: pwsh
-        run: ctest --test-dir build --output-on-failure -C Release
+        run: ctest --test-dir build --output-on-failure --no-tests=error --parallel 4 -C Release
 
   markdown-lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: DavidAnson/markdownlint-cli2-action@ded1f9488f68a970bc66ea5619e13e9b52e601cd # v23
