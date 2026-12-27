@@ -6,6 +6,29 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-26
+
+### Changed
+
+- Updated `ClientConfig::user_agent` default to `ncei-cpp/0.5.1`.
+
+### Fixed
+
+- Keep HTTP status lines out of response headers when a reason phrase contains a colon.
+- Decode live NOAA Access Data Service `/search/v1/data` responses cleanly in `deserialize_data_search_result()` / `deserialize_data_search_results()`, extracting station ID/name from nested `stations[0]` entries, GeoJSON `[lon, lat]` coordinates from `centroid` / `location.coordinates` (skipping polygon arrays safely), and `startDate` / `endDate` fields while keeping flat legacy schemas supported.
+- Prevent signed 32-bit integer overflow in `add_days()` for extreme day offsets (`INT32_MIN` / `INT32_MAX`) by performing calendar range checks in 64-bit integer arithmetic before constructing `std::chrono::days`.
+- Keep `DelimitedParser` record splitting consistent with field parsing when an unquoted cell contains a mid-field double-quote character, preventing adjacent CSV/SSV rows from merging.
+- Reject dot-segment resource IDs (`"."`, `".."`) in `CDOClient` single-resource lookups and `DataServiceClient::get_dataset_metadata()` before consuming rate-limit quota or issuing HTTP requests.
+- Reject invalid header fields and malformed or unsupported request URLs before retrying.
+  Server-provided redirect failures remain retryable. The 128 KiB response header limit
+  applies even with an unlimited response body.
+- Make `parse_finite_double()` locale-independent on libc++ `< 20` toolchains (macOS AppleClang / Linux Clang + libc++) via `strtod_l` with a C `LC_NUMERIC` locale.
+
+### Documentation
+
+- Add separate build and test instructions for native Windows 11 x64 and
+  Ubuntu 24.04 or 26.04 on WSL 2 in `CONTRIBUTING.md`.
+
 ## [0.5.0] - 2026-12-14
 
 ### Added
@@ -226,7 +249,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   location_categories, locations, stations, data) + Data Service
   (data, metadata)
 
-[Unreleased]: https://github.com/Reddimus/ncei-cpp/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/Reddimus/ncei-cpp/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/Reddimus/ncei-cpp/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Reddimus/ncei-cpp/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Reddimus/ncei-cpp/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/Reddimus/ncei-cpp/compare/v0.3.0...v0.3.1

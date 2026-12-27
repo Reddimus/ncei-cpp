@@ -94,15 +94,20 @@ std::vector<DateRange> split_date_range(const std::string& start, const std::str
 }
 
 std::string add_days(const std::string& date, std::int32_t days) {
-	DateParts parts = parse_date(date);
-	std::chrono::sys_days sd = to_sys_days(parts);
-	sd += std::chrono::days{days};
-	const std::chrono::sys_days first{std::chrono::year{1} / 1 / 1};
-	const std::chrono::sys_days last{std::chrono::year{9999} / 12 / 31};
-	if (sd < first || sd > last) {
+	const DateParts parts = parse_date(date);
+	const std::chrono::sys_days sd = to_sys_days(parts);
+	const std::int64_t shifted =
+		static_cast<std::int64_t>(sd.time_since_epoch().count()) + static_cast<std::int64_t>(days);
+	constexpr std::chrono::sys_days kFirst{std::chrono::year{1} / 1 / 1};
+	constexpr std::chrono::sys_days kLast{std::chrono::year{9999} / 12 / 31};
+	const std::int64_t first = static_cast<std::int64_t>(kFirst.time_since_epoch().count());
+	const std::int64_t last = static_cast<std::int64_t>(kLast.time_since_epoch().count());
+	if (shifted < first || shifted > last) {
 		throw std::out_of_range("Date arithmetic exceeded year 1..9999");
 	}
-	DateParts result = from_sys_days(sd);
+	const std::chrono::sys_days target{
+		std::chrono::days{static_cast<std::chrono::days::rep>(shifted)}};
+	const DateParts result = from_sys_days(target);
 	return format_date(result);
 }
 

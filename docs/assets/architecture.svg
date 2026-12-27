@@ -36,7 +36,7 @@
   <rect width="1080" height="490" rx="14" fill="url(#bg)"/>
 
   <!-- Header -->
-  <text x="30" y="34" class="h1">ncei-cpp v0.5.0 — Client Architecture &amp; Dual Rate-Limit Pipeline</text>
+  <text x="30" y="34" class="h1">ncei-cpp v0.5.1 — Client Architecture &amp; Dual Rate-Limit Pipeline</text>
   <text x="30" y="54" class="sub">Umbrella target ncei::ncei • C++23 std::expected&lt;T, Error&gt; • Private Glaze v9.1.0 boundary</text>
 
   <!-- Tier 1: Three 328px Client Cards (x = 30, 376, 722; gap = 18; right margin = 30) -->

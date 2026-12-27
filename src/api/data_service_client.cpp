@@ -133,8 +133,9 @@ DataServiceClient::search_data(const DataSearchParams& params) {
 }
 
 Result<DatasetMetadata> DataServiceClient::get_dataset_metadata(const std::string& dataset_id) {
-	if (dataset_id.empty()) {
-		return std::unexpected(Error::invalid_request("Dataset ID must not be empty"));
+	if (dataset_id.empty() || dataset_id == "." || dataset_id == "..") {
+		return std::unexpected(
+			Error::invalid_request("Dataset ID must not be empty or a dot-segment"));
 	}
 	const std::string path = "/support/v3/datasets/" + detail::encode(dataset_id) + ".json";
 	return detail::parse_http_body<DatasetMetadata>(do_get(path), deserialize_dataset_metadata);

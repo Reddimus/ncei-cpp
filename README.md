@@ -223,11 +223,13 @@ int main() {
 
 ## Building & Requirements
 
+[Build and test from source on Windows 11 or Ubuntu under WSL 2](CONTRIBUTING.md#windows-11-and-ubuntu-on-wsl).
+
 ### Compiler & Dependency Floors
 
 | Requirement | Minimum Version | Integration |
 |-------------|-----------------|-------------|
-| C++23 compiler | GCC 13+, Clang 17+ (Clang 18+ for `clang-tidy` / libFuzzer), AppleClang 16+, MSVC 19.38+ (VS 2022 17.8+) | Toolchain |
+| C++23 compiler | GCC 13+, Clang 17+ (Clang 18+ for `clang-tidy` / libFuzzer), AppleClang 16+, MSVC 19.44+ (VS 2022 17.14+) | Toolchain |
 | CMake | 3.31+ | Build system |
 | libcurl | 7.85+ (thread-safe `curl_global_init`) | `find_package(CURL 7.85 REQUIRED)` |
 | Glaze | v9.1.0 (private; MIT) | `FetchContent` (pinned archive + SHA-256) |

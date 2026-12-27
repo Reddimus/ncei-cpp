@@ -5,12 +5,55 @@ Thank you for contributing to **ncei-cpp**.
 ## Prerequisites
 
 - CMake 3.31+ and Ninja (recommended) or Make
-- C++23 compiler (GCC 13+, Clang 17+, AppleClang 16+, or MSVC 19.38+)
+- C++23 compiler (GCC 13+, Clang 17+, AppleClang 16+, or MSVC 19.44+)
 - libcurl 7.85+ with thread-safe initialization
 - Python 3, `clang-format` (LLVM 18+), and `doxygen` (for API docs)
 - Optional: LLVM Clang 18+ (`clang-tidy`, `libFuzzer`) and Node/npx (`markdownlint-cli2`)
 
 Glaze v9.1.0, GoogleTest v1.18.0, and opt-in Google Benchmark v1.10.0 are fetched by CMake using pinned release archives and SHA-256 hashes.
+
+## Windows 11 and Ubuntu on WSL
+
+Run these commands from the repository root. Each platform needs its own build directory.
+
+### Windows 11 or later (x64)
+
+Install Visual Studio 2022 17.14+ with **Desktop development with C++**, Git, Python 3,
+Ninja and CMake 3.31+. From Start, open **x64 Native Tools Command Prompt
+for VS 2022** and run `powershell -NoProfile`. Check that `$env:VSCMD_ARG_TGT_ARCH`
+prints `x64` and `cl` reports version 19.44 or newer for x64.
+If `cmake --version` selects an older bundled copy, put the newer CMake
+`bin` directory first on `PATH` in that shell. Set `$env:VCPKG_ROOT` to a
+[bootstrapped vcpkg checkout](https://learn.microsoft.com/vcpkg/get_started/get-started).
+CMake installs dependencies from `vcpkg.json` on the first configure.
+
+```powershell
+cmake -S . -B build-windows -G Ninja -DCMAKE_BUILD_TYPE=Release `
+  "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
+  -DVCPKG_TARGET_TRIPLET=x64-windows
+cmake --build build-windows --parallel 4
+ctest --test-dir build-windows --output-on-failure
+```
+
+### Ubuntu on WSL 2
+
+Use Ubuntu 24.04 or 26.04 with GCC 13+ and CMake 3.31+. Clone with Linux Git
+under `~/src` and run the commands in Ubuntu.
+Ubuntu 24.04 ships CMake 3.28, so the commands below install a newer copy with pipx.
+
+```bash
+sudo apt update
+sudo apt install build-essential git cmake ninja-build pkg-config python3 pipx \
+  libcurl4-openssl-dev
+. /etc/os-release
+if [ "$VERSION_ID" = "24.04" ]; then
+  pipx install 'cmake>=3.31'
+  export PATH="$HOME/.local/bin:$PATH"
+fi
+cmake -S . -B build-wsl -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-wsl --parallel 4
+ctest --test-dir build-wsl --output-on-failure
+```
 
 ## Day-to-Day Verification Loop
 

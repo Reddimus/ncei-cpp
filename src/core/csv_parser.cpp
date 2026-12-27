@@ -14,24 +14,32 @@ std::string_view strip_utf8_bom(std::string_view text) noexcept {
 	return text;
 }
 
-std::string_view next_record(std::string_view text, std::size_t& start) noexcept {
+std::string_view next_record(std::string_view text, std::size_t& start, char delim) noexcept {
 	const std::size_t begin = start;
 	std::size_t record_end = text.size();
 	bool quoted = false;
+	bool at_field_start = true;
 	while (start < text.size()) {
 		const char value = text[start++];
-		if (value == '"') {
-			if (quoted && start < text.size() && text[start] == '"') {
-				++start;
-			} else {
-				quoted = !quoted;
+		if (quoted) {
+			if (value == '"') {
+				if (start < text.size() && text[start] == '"') {
+					++start;
+				} else {
+					quoted = false;
+				}
 			}
-		} else if (!quoted && (value == '\n' || value == '\r')) {
+		} else if (value == '"' && at_field_start) {
+			quoted = true;
+			at_field_start = false;
+		} else if (value == '\n' || value == '\r') {
 			record_end = start - 1;
 			if (value == '\r' && start < text.size() && text[start] == '\n') {
 				++start;
 			}
 			break;
+		} else {
+			at_field_start = (value == delim);
 		}
 	}
 	return {text.data() + begin, record_end - begin};
@@ -106,15 +114,16 @@ std::vector<std::string> DelimitedParser::parse_header(std::string_view text) co
 		return {};
 	}
 	std::size_t start = 0;
-	return parse_line(next_record(text, start));
+	return parse_line(next_record(text, start, static_cast<char>(delimiter_)));
 }
 
 std::vector<std::vector<std::string>> DelimitedParser::parse(std::string_view text) const {
 	text = strip_utf8_bom(text);
 	std::vector<std::vector<std::string>> rows;
 	std::size_t start = 0;
+	const char delim = static_cast<char>(delimiter_);
 	while (start < text.size()) {
-		const std::string_view record = next_record(text, start);
+		const std::string_view record = next_record(text, start, delim);
 		if (!record.empty()) {
 			rows.push_back(parse_line(record));
 		}

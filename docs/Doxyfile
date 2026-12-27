@@ -1,7 +1,7 @@
 # Doxygen configuration for ncei-cpp
 
 PROJECT_NAME           = "ncei-cpp"
-PROJECT_NUMBER         = 0.5.0
+PROJECT_NUMBER         = 0.5.1
 PROJECT_BRIEF          = "C++23 SDK for NOAA NCEI climate data APIs"
 OUTPUT_DIRECTORY       = build-docs
 
