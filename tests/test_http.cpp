@@ -239,11 +239,13 @@ std::string http_response(int status, std::string_view body, std::string_view ex
 }
 
 TEST(HttpClient, PreservesBodyAndEmptyHeaders) {
-	LoopbackServer server(http_response(200, "hello", "X-Empty:   \r\n"));
+	LoopbackServer server(
+		"HTTP/1.1 200 Report: Ready\r\nContent-Length: 5\r\nX-Empty:   \r\n\r\nhello");
 	ncei::HttpClient client({.base_url = server.base_url()});
 	const ncei::Result<ncei::HttpResponse> result = client.get("/weather");
 	ASSERT_TRUE(result);
 	EXPECT_EQ(result->body, "hello");
+	ASSERT_EQ(result->headers.size(), 2U);
 	EXPECT_EQ(result->headers.back().second, "");
 }
 TEST(HttpClient, BoundsDecompressedResponses) {

@@ -14,6 +14,7 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Keep HTTP status lines out of response headers when a reason phrase contains a colon.
 - Decode live NOAA Access Data Service `/search/v1/data` responses cleanly in `deserialize_data_search_result()` / `deserialize_data_search_results()`, extracting station ID/name from nested `stations[0]` entries, GeoJSON `[lon, lat]` coordinates from `centroid` / `location.coordinates` (skipping polygon arrays safely), and `startDate` / `endDate` fields while keeping flat legacy schemas supported.
 - Prevent signed 32-bit integer overflow in `add_days()` for extreme day offsets (`INT32_MIN` / `INT32_MAX`) by performing calendar range checks in 64-bit integer arithmetic before constructing `std::chrono::days`.
 - Keep `DelimitedParser` record splitting consistent with field parsing when an unquoted cell contains a mid-field double-quote character, preventing adjacent CSV/SSV rows from merging.

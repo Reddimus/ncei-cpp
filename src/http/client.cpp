@@ -89,7 +89,8 @@ std::size_t header_callback(char* data, std::size_t size, std::size_t count,
 	ResponseSink& sink = *static_cast<ResponseSink*>(userdata);
 	try {
 		const std::string_view line(data, bytes);
-		if (line.starts_with("HTTP/")) {
+		const bool status_line = line.starts_with("HTTP/");
+		if (status_line) {
 			sink.response.headers.clear();
 			sink.header_bytes = 0;
 		}
@@ -98,6 +99,9 @@ std::size_t header_callback(char* data, std::size_t size, std::size_t count,
 			return 0;
 		}
 		sink.header_bytes += bytes;
+		if (status_line) {
+			return bytes;
+		}
 		const std::size_t colon = line.find(':');
 		if (colon != std::string_view::npos) {
 			const std::string_view raw = line.substr(colon + 1);
