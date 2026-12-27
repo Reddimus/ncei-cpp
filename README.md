@@ -223,6 +223,8 @@ int main() {
 
 ## Building & Requirements
 
+[Build and test from source on Windows 11 or Ubuntu under WSL 2](CONTRIBUTING.md#windows-11-and-ubuntu-on-wsl).
+
 ### Compiler & Dependency Floors
 
 | Requirement | Minimum Version | Integration |
